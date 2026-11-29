@@ -19,8 +19,9 @@ cd diagnostic-app/android
 gradle --no-daemon :app:assembleDebug
 ```
 
-The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. The GitHub Actions workflow builds and uploads this APK
-and an ARM64 Android runtime package. The APK is arm64-v8a only and has no runtime permissions beyond ordinary app
+The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions runs host-only checks on pushes. To build
+and upload this APK and an ARM64 Android runtime package, manually dispatch **Tab A9 port build** and check the input
+confirming acceptance of Google's Android SDK license terms. The APK is arm64-v8a only and has no runtime permissions beyond ordinary app
 execution and the explicit `su` request.
 
 ## Device test

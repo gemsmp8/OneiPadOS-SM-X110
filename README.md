@@ -10,7 +10,9 @@ tablet and review its report before attempting to start the runtime. The upstrea
 build; adding iPad firmware alone is insufficient because kernel bindings, device identity, display and HID are
 profile-specific.
 
-This local branch is not a published fork and has not been pushed to GitHub.
+The port branch is published at [gemsmp8/OneiPadOS-SM-X110](https://github.com/gemsmp8/OneiPadOS-SM-X110) as
+`port/mt6789-sm-x110`. Host-only Rust checks run on branch pushes. Android/NDK build jobs require a manual workflow
+dispatch and the person dispatching it must explicitly accept Google's Android SDK license terms.
 
 To collect the first device report, copy the script to the tablet and run the ordinary-app view:
 
