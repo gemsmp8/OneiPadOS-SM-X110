@@ -5,6 +5,12 @@ on:
     branches: [port/mt6789-sm-x110]
   pull_request:
   workflow_dispatch:
+    inputs:
+      accept_android_sdk_licenses:
+        description: "I accept Google's Android SDK license terms for these builds"
+        type: boolean
+        required: true
+        default: false
 
 concurrency:
   group: tab-a9-port-${{ github.ref }}
@@ -14,7 +20,27 @@ permissions:
   contents: read
 
 jobs:
+  host-runtime-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,aarch64-unknown-none
+      - name: Install host test tools
+        run: sudo apt-get update && sudo apt-get install -y clang lld llvm nasm pkg-config libssl-dev zstd unzip
+      - name: Verify MediaTek host row
+        run: |
+          grep -q 'name: "galaxy-tab-a9"' runtime/bridges/hw/host_device.rs
+          grep -q '"SM-X110"' runtime/bridges/hw/host_device.rs
+          grep -q '"gpu=2d"' runtime/bridges/hw/host_device.rs
+      - name: Run host tests without QEMU
+        run: runtime/host-tests.sh
+
   diagnostics-apk:
+    if: github.event_name == 'workflow_dispatch' && inputs.accept_android_sdk_licenses
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -23,6 +49,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          accept-android-sdk-licenses: true
       - name: Install Android SDK, NDK and shader compiler
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
@@ -41,6 +70,7 @@ jobs:
           if-no-files-found: error
 
   hosted-runtime-arm64:
+    if: github.event_name == 'workflow_dispatch' && inputs.accept_android_sdk_licenses
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +81,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          accept-android-sdk-licenses: true
       - name: Install Android SDK and NDK
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
       - uses: dtolnay/rust-toolchain@stable
