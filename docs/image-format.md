@@ -77,6 +77,13 @@ file of the set is from that one restore file except `kernel.kc` (24A446's kexts
 
 ## 2. Profile
 
+The profiles in this tree are not generic iPadOS profiles. The shipped kernel collection and userland hooks are tied to
+the iPhone18,2 identity and its 24A446/24B156 shared-cache addresses; the iOS 16.5 profile also uses iPhone10,3. The
+iPad mini 5 is product iPad11,1 or iPad11,2 and has a different kernelcache, device tree, SoC and display/input
+hardware. A valid iPad target therefore needs its own IPSW pins, XNU/prelink profile, guest identity, and audited
+display/HID bindings before the existing image builder can produce a runnable set. Reusing an iPhone image profile or
+changing only its product string is unsupported.
+
 `profiles/<name>.toml` pins one build, as MysticGSI's patch sets and UniXNU's `profiles/os/*/profile.toml` do.
 
 | Table | Keys |

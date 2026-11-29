@@ -1,5 +1,34 @@
 # OneiOS
 
+## Experimental fork work: Galaxy Tab A9 SM-X110
+
+This checkout's `port/mt6789-sm-x110` branch contains an initial, conservative host identification entry and a read-only
+device survey at `tools/probe/tab-a9-probe.sh`. The entry forces 2D because the available hardware renderers target
+Qualcomm KGSL or AMDGPU; neither is a Mali-G57 backend. It does not mark the tablet as supported, and no iPadOS boot,
+Mali rendering, root availability, or usable RAM allocation has been verified on an SM-X110. Run the survey from the
+tablet and review its report before attempting to start the runtime. The upstream guest is currently an iPhone-profile
+build; adding iPad firmware alone is insufficient because kernel bindings, device identity, display and HID are
+profile-specific.
+
+This local branch is not a published fork and has not been pushed to GitHub.
+
+To collect the first device report, copy the script to the tablet and run the ordinary-app view:
+
+```sh
+adb push tools/probe/tab-a9-probe.sh /sdcard/Download/
+adb shell sh /sdcard/Download/tab-a9-probe.sh
+```
+
+If root is available, the additional read-only kernel/device-node view can be collected with:
+
+```sh
+adb shell su -c 'sh /sdcard/Download/tab-a9-probe.sh root'
+```
+
+Both modes write a report archive to `/sdcard/Download/oneios-tab-a9-probe-<timestamp>.tar.gz`. Review it before
+sharing; it intentionally avoids serial numbers, IMEI and account properties. The root variant reads kernel logs and
+device-node permissions but does not change them.
+
 Run **iOS 27** side by side with One UI on a rooted **Samsung Galaxy S24 Ultra** (`SM-S928B`), with multi-device support merged for the **Galaxy S25, S25+, S25 Ultra, S26, S26 Ultra, and Galaxy A56**. Nothing is flashed: the iOS image lives in a folder, One UI's Linux kernel keeps running, and you switch into iOS and back to One UI the way [OneOS](https://github.com/fahadalijaved/OneOS) switches Android systems.
 
 [![Latest Release](https://img.shields.io/github/v/release/akshaynexus/OneiOS?label=Download&style=flat-square&logo=github&color=brightgreen)](https://github.com/akshaynexus/OneiOS/releases/latest)

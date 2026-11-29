@@ -134,6 +134,17 @@ pub const TABLE: &[HostDevice] = &[
         env: &[],
         takeover: false,
     },
+    HostDevice {
+        name: "galaxy-tab-a9",
+        label: "Galaxy Tab A9 Wi-Fi (SM-X110, MT8781)",
+        models: &["SM-X110"],
+        devices: &["gta9wifi"],
+        socs: &["MT8781V/NA", "MT8781"],
+        platforms: &[],
+        config: &["gpu=2d", "panel-fallback=1340x800@60", "scale=2"],
+        env: &[],
+        takeover: false,
+    },
 ];
 
 /// What was read (an empty string: not there).
@@ -291,6 +302,7 @@ mod tests {
         assert_eq!(name(&facts("SM-S942B", "m1s", "s5e9965", "s5e9965")), "galaxy-s26-exynos");
         assert_eq!(name(&facts("", "m1s", "", "")), "galaxy-s26-exynos");
         assert_eq!(name(&facts("SM-A566E", "a56x", "s5e8855", "s5e8855")), "galaxy-a56");
+        assert_eq!(name(&facts("SM-X110", "gta9wifi", "mt6789", "MT8781V/NA")), "galaxy-tab-a9");
         assert_eq!(name(&facts("", "pa1q", "", "")), "galaxy-s25");
         assert_eq!(name(&facts("SM-S921B", "e1q", "pineapple", "SM8650")), "galaxy-s24-ultra");
         assert_eq!(name(&facts("", "", "SUN", "")), "galaxy-s25-ultra");
@@ -309,6 +321,8 @@ mod tests {
         assert_eq!(line(&f), "host: galaxy-s24-ultra (Galaxy S24 Ultra (SM-S928, SM8650)), matched by ro.product.model=SM-S928B; defaults: pen=auto, encoder=auto");
         let f = parse("ro.product.model=SM-A566E\nro.soc.model=s5e8855\n");
         assert_eq!(line(&f), "host: galaxy-a56 (Galaxy A56 (SM-A566, Exynos 1580)), matched by ro.product.model=SM-A566E; defaults: gpu=auto, panel-fallback=1080x2340@120, width=720, height=1560, scale=2, hz=60, return-graceful-ms=4000, astc=0, hw-backend-haptics=treble, hw-backend-fallback=1");
+        let f = parse("ro.product.model=SM-X110\nro.product.device=gta9wifi\nro.soc.model=MT8781V/NA\n");
+        assert_eq!(line(&f), "host: galaxy-tab-a9 (Galaxy Tab A9 Wi-Fi (SM-X110, MT8781)), matched by ro.product.model=SM-X110; defaults: gpu=2d, panel-fallback=1340x800@60, scale=2");
         let f = parse("ro.product.model=SM-S936B\nro.product.device=pa2q\nro.soc.model=SM8750\n");
         assert_eq!(line(&f), "host: galaxy-s25-plus (Galaxy S25+ (SM-S936, SM8750)), matched by ro.product.model=SM-S936B; defaults: panel-fallback=1440x3120@120, boot-args-add=oneios-hid-buttons-builtin=1 oneios-button-haptics=1, encoder=auto, ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3");
         let f = parse("ro.product.model=SM-S948B\nro.soc.model=SM8850\n");

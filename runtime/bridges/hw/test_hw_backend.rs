@@ -49,7 +49,7 @@ fn host_device() {
     // variables a bridge (or the audio helper, which inherits them) reads. The S24 Ultra's entry holds no environment
     // default: its bridges behave as today.
     let t = host_table();
-    assert!(t.len() == 8 && t[0].name == "galaxy-s24-ultra");
+    assert!(t.len() == 9 && t[0].name == "galaxy-s24-ultra");
     for (i, e) in t.iter().enumerate() {
         assert!(!e.name.is_empty() && !e.label.is_empty() && !e.models.is_empty());
         assert!(std::ptr::eq(host_find(e.name).unwrap(), e));
@@ -88,9 +88,10 @@ fn host_device() {
     // The home device: its S Pen and its hardware codecs only (2026-11-28), no environment.
     assert!(t[0].config == ["pen=auto", "encoder=auto"] && t[0].env.is_empty());
     assert!(std::ptr::eq(host_find("GALAXY-A56").unwrap(), &t[7]) && host_find("pixel").is_none());
+    assert!(std::ptr::eq(host_find("GALAXY-TAB-A9").unwrap(), &t[8]));
     assert_eq!(
         host_names(),
-        "galaxy-s24-ultra, galaxy-s25-ultra, galaxy-s25, galaxy-s25-plus, galaxy-s26-ultra, galaxy-s26, galaxy-s26-exynos, galaxy-a56"
+        "galaxy-s24-ultra, galaxy-s25-ultra, galaxy-s25, galaxy-s25-plus, galaxy-s26-ultra, galaxy-s26, galaxy-s26-exynos, galaxy-a56, galaxy-tab-a9"
     );
 
     // Each known phone by its model (the phone gates' properties).
@@ -126,6 +127,7 @@ fn host_device() {
         ("s26-snap", "SM-S942B", "m1q", "canoe", "SM8850", "QTI", "galaxy-s26"),
         ("s26-exynos", "SM-S942B", "m1s", "s5e9965", "s5e9965", "Samsung", "galaxy-s26-exynos"),
         ("a56", "SM-A566E", "a56x", "s5e8855", "s5e8855", "Samsung", "galaxy-a56"),
+        ("tab-a9", "SM-X110", "gta9wifi", "mt6789", "MT8781V/NA", "MediaTek", "galaxy-tab-a9"),
     ] {
         let p = phone(&tmp, name, model, device, platform, soc, maker);
         let (got, why) = detect(&p, &empty);
@@ -134,6 +136,8 @@ fn host_device() {
     // Then the codename, then the SoC (a phone of the same SoC gets its entry: the S24 on SM8650 the home device's).
     let p = phone(&tmp, "codename", "", "pa1q", "", "", "");
     assert_eq!(detect(&p, &empty), ("galaxy-s25", "matched by ro.product.device=pa1q".to_owned()));
+    let tab = host_find("galaxy-tab-a9").unwrap();
+    assert_eq!(tab.config, ["gpu=2d", "panel-fallback=1340x800@60", "scale=2"]);
     // The S25+ by its codename alone (a ROM that renames the model), and by its model when the codename is renamed: never
     // the S25 Ultra's SoC entry it had before its row (1440x3120 either way, but its own buttons and fallback).
     let p = phone(&tmp, "codename-s25plus", "", "pa2q", "", "", "");
@@ -188,6 +192,8 @@ fn host_device() {
     let p = phone(&tmp, "s24u", "SM-S928B", "e3q", "pineapple", "SM8650", "QTI");
     let (e, f, why) = host_choose("galaxy-a56", &p, &empty).unwrap();
     assert!(e == Some(&t[7]) && why == "host-device=galaxy-a56 (forced)" && f.model == "SM-S928B");
+    let (e, f, why) = host_choose("galaxy-tab-a9", &p, &empty).unwrap();
+    assert!(e == Some(&t[8]) && why == "host-device=galaxy-tab-a9 (forced)" && f.model == "SM-S928B");
     let (e, f, why) = host_choose("none", &p, &empty).unwrap();
     assert!(e.is_none() && why == "host-device=none: detection off" && !f.props);
     assert!(host_choose("pixel", &p, &empty).unwrap_err().contains("host-device=pixel is not a known phone"));

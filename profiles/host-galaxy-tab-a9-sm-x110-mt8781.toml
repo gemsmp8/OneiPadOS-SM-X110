@@ -1,0 +1,37 @@
+# Host profile for the Galaxy Tab A9 Wi-Fi (SM-X110). This records the requested target, not proven runtime support.
+# Do not enable hardware graphics or iPadOS boot based on this profile: collect tools/probe/tab-a9-probe.sh first.
+
+[host]
+label = "Galaxy Tab A9 Wi-Fi"
+model_prefix = "SM-X110"
+codename = "gta9wifi"
+soc_reported = "MT8781V/NA (Helio G99; user supplied)"
+platform = "unverified; probe ro.board.platform and device-tree compatible"
+oneos_profile_id = "unassigned"
+form = "tablet"
+
+[firmware]
+android = "unverified; collect the read-only probe"
+kernel = "unverified; page size, VA layout and configuration are not yet measured"
+selinux = "unverified"
+root = "not assumed; test ordinary app and root views separately"
+
+[cpu]
+reported_topology = "2x Cortex-A76 + 6x Cortex-A55 (user supplied; verify MIDR and cpu_capacity)"
+arm64_execution = "plausible, not verified in hosted XNU runtime"
+pointer_authentication = "unknown; inspect HWCAP and kernel feature reporting"
+
+[gpu]
+chip_reported = "ARM Mali-G57 MC2 (user supplied; verify Vulkan device and driver)"
+backend = "unsupported pending implementation and on-device validation"
+kgsl = false
+amdgpu = false
+panvk_driver = "experimental reference only; not assumed compatible with Android's Mali kernel driver"
+
+[display]
+native_resolution_reported = "1340x800 (user supplied; verify wm and display service)"
+oneios_display = "unverified"
+
+[memory]
+physical_ram_reported_gib = 4
+guest_allocation = "must be measured and adaptive; no safe default selected"

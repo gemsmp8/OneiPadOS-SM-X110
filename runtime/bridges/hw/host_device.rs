@@ -84,7 +84,7 @@ const NONE: &[&str] = &[];
 //     here. Marks as in docs/s25.md: [F] read from the source named, [I] inferred, [U] unknown until a phone shows it.
 // Match strings: the model prefixes and codenames are the phone gates' (scripts/port/verify-host.sh, docs/a56-oneos-fork.md);
 // a SoC or platform match alone means "this SoC's entry" (the S24 and S24+ on SM8650 get the S24 Ultra's: pen=auto finds no pen there).
-static TABLE: [HostDevice; 8] = [
+static TABLE: [HostDevice; 9] = [
     // The home device. [F] SM-S928*, e3q, SM8650 (verify-host.sh, the OneOS fork's gate); platform pineapple [F] (the
     // stock device tree, qcom/pineapple-v2.dts, docs/hardware.md). Defaults: pen=auto, encoder=auto (below).
     // The model prefix takes every S24 Ultra model number (docs/hardware.md 7h, "The S24 Ultra's models"; the record
@@ -277,6 +277,20 @@ static TABLE: [HostDevice; 8] = [
             "hw-backend-haptics=treble",
             "hw-backend-fallback=1",
         ],
+        env: NONE,
+        takeover: false,
+    },
+    // The Tab A9 uses a different GPU and a 4 GiB memory budget. Until its diagnostic report is reviewed, force a
+    // conservative 2D configuration: today's KGSL path is Qualcomm-only and the AMDGPU path requires an actual
+    // amdgpu render node plus the matching guest plug-in. This row enables host identification, not iOS boot support.
+    HostDevice {
+        name: "galaxy-tab-a9",
+        label: "Galaxy Tab A9 Wi-Fi (SM-X110, MT8781)",
+        models: &["SM-X110"],
+        devices: &["gta9wifi"],
+        socs: &["MT8781V/NA", "MT8781"],
+        platforms: NONE,
+        config: &["gpu=2d", "panel-fallback=1340x800@60", "scale=2"],
         env: NONE,
         takeover: false,
     },
