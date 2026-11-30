@@ -116,7 +116,19 @@ jobs:
           sh runtime/xnuhost/testkernel/build.sh out/tab-a9-runtime/testkernel.elf
           test -s out/tab-a9-runtime/testkernel.elf
           "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h out/tab-a9-runtime/testkernel.elf
-          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" out/tab-a9-runtime/testkernel.elf | grep ' _start      - name: Preserve guest fixture build log
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" out/tab-a9-runtime/testkernel.elf | grep ' _start$'
+      - name: Package guest instruction fixture image
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p out/tab-a9-runtime/testimage
+          cargo run --verbose --locked --manifest-path runtime/Cargo.toml -p xnuloader --bin mkkernel -- \
+            out/tab-a9-runtime/testkernel.elf \
+            out/tab-a9-runtime/testimage/kernel.kc \
+            out/tab-a9-runtime/testimage/os.img
+          test -s out/tab-a9-runtime/testimage/kernel.kc
+          test -s out/tab-a9-runtime/testimage/os.img
+      - name: Preserve guest fixture build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
