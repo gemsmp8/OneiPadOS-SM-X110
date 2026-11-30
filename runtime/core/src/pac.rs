@@ -139,13 +139,7 @@ pub fn emulate(word: u32, x: &mut [u64; 31], sp: u64, pc: u64, keys: Keys, va_bi
         let target_reg = ((word >> 5) & 31) as usize;
         let modifier_reg = (word & 31) as usize;
         let modifier = if modifier_reg == 31 { sp } else { x[modifier_reg] };
-        let target = authenticate(
-            if target_reg == 31 { 0 } else { x[target_reg] },
-            modifier,
-            key,
-            keys,
-            va_bits,
-        )?;
+        let target = authenticate(if target_reg == 31 { 0 } else { x[target_reg] }, modifier, key, keys, va_bits)?;
         if link {
             x[30] = pc.wrapping_add(4);
         }
