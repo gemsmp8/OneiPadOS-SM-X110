@@ -26,15 +26,15 @@ target_dir=${TESTKERNEL_TARGET_DIR:-$here/target}
 # own are in .cargo/config.toml, read from this folder).
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
 cd "$here"
-build_log=$(mktemp "${TMPDIR:-/tmp}/oneios-testkernel-build.XXXXXX")
+build_log=${TESTKERNEL_BUILD_LOG:-$(mktemp "${TMPDIR:-/tmp}/oneios-testkernel-build.XXXXXX")}
 if ! cargo build --quiet --release --locked --target aarch64-unknown-none --target-dir "$target_dir" >"$build_log" 2>&1; then
   cat "$build_log" >&2
-  rm -f "$build_log"
+  if [ -z "${TESTKERNEL_BUILD_LOG:-}" ]; then rm -f "$build_log"; fi
   echo "testkernel: cargo build failed" >&2
   exit 1
 fi
 grep -v 'reserve-x18\|phased out\|issue #116344\|generated 1 warning\|^ *|$\|^ *= note\|^$' "$build_log" >&2 || true
-rm -f "$build_log"
+if [ -z "${TESTKERNEL_BUILD_LOG:-}" ]; then rm -f "$build_log"; fi
 elf=$target_dir/aarch64-unknown-none/release/testkernel
 [ -f "$elf" ] || { echo "testkernel: the build failed" >&2; exit 1; }
 x18=$("$tools/llvm-objdump" -d "$elf" | grep -E '\b[xw]18\b' | grep -cv 'str[[:space:]]*x18, \[x10, #0x90\]' || true)

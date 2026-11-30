@@ -740,7 +740,9 @@ pub(crate) fn test_tasks() {
     );
     take_irqs(c);
     st.pc = code_va + 13 * 4;
-    st.x[0] = 0;
+    // RETAA authenticates the LR using SP. BLRAA's link is the address of instruction 20;
+    // the test function must return to that point after signing and authenticating it.
+    st.x[30] = code_va + 20 * 4;
     st.x[1] = 0;
     // SAFETY: code_words returned the writable kernel mapping of this allocated code page.
     let (pacia_marker, autia_marker) = unsafe { (code.add(15).read(), code.add(16).read()) };

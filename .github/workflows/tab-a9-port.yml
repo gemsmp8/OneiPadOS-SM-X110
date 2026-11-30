@@ -109,12 +109,24 @@ jobs:
         run: |
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
           export NDK="$ANDROID_NDK_ROOT"
+          export TESTKERNEL_BUILD_LOG="$RUNNER_TEMP/testkernel-build.log"
           mkdir -p out/tab-a9-runtime/testimage
-          sh runtime/xnuhost/testkernel/build.sh out/tab-a9-runtime/testkernel.elf
+          if ! sh runtime/xnuhost/testkernel/build.sh out/tab-a9-runtime/testkernel.elf; then
+            cat "$TESTKERNEL_BUILD_LOG" || true
+            exit 1
+          fi
+          test -s out/tab-a9-runtime/testkernel.elf
           cargo run --quiet --locked --manifest-path runtime/Cargo.toml -p xnuloader --bin mkkernel -- \
             out/tab-a9-runtime/testkernel.elf \
             out/tab-a9-runtime/testimage/kernel.kc \
             out/tab-a9-runtime/testimage/os.img
+      - name: Preserve guest fixture build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneipados-sm-x110-testkernel-build-log
+          path: ${{ runner.temp }}/testkernel-build.log
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: oneipados-sm-x110-hosted-runtime-arm64
