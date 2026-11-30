@@ -374,6 +374,17 @@ impl Heard {
         }
         false
     }
+
+    /// Wait until the asynchronously sampled state satisfies a predicate, not merely for an intermediate update.
+    fn wait_sample(&self, predicate: impl Fn(Sample) -> bool) -> bool {
+        for _ in 0..400 {
+            if predicate(self.last()) {
+                return true;
+            }
+            sleep(Duration::from_millis(5));
+        }
+        false
+    }
 }
 
 fn ms(n: u64) {
@@ -461,6 +472,7 @@ fn session_on_charger() {
     write_node(r0, "usb", "online", "1\n");
     write_node(r0, "battery", "status", "Charging\n");
     assert!(heard.wait(n + 1));
+    assert!(heard.wait_sample(|sample| sample.plugged && sample.charging));
     let last = heard.last();
     assert!(last.plugged && last.charging);
     let n = heard.count();
