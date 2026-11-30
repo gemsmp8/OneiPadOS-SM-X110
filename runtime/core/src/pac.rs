@@ -1,7 +1,126 @@
 // SPDX-License-Identifier: MIT
-//! Reference semantics for a selective ARM64e translator. This is NOT a translator and
-//! its 16-bit SipHash tags are software-only, not hardware PAC bits. Keep the arm64e
-//! runtime gate closed until instruction rewriting and execution are integrated.
+//! Software PAC reference semantics and marker registry used by xnuhost's selective
+//! ARM64e instruction translation. The registry deliberately fails closed when its
+//! finite UDF marker space is exhausted.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+const MARKER_BASE: u16 = 0x8000;
+const MARKER_COUNT: usize = 0x8000;
+struct MarkerRegistry { instructions: Vec<u32>, slots: HashMap<u32, u16> }
+static PAC_MARKERS: OnceLock<Mutex<MarkerRegistry>> = OnceLock::new();
+
+/// Reserves an emulation marker for an original guest instruction. Marker UDFs trap
+/// even on processors where PAC hint encodings silently act as NOPs.
+pub fn rewrite_marker(instruction: u32) -> Option<u32> {
+    let registry = PAC_MARKERS.get_or_init(|| Mutex::new(MarkerRegistry { instructions: Vec::new(), slots: HashMap::new() }));
+    let mut registry = registry.lock().ok()?;
+    if let Some(slot) = registry.slots.get(&instruction) { return Some(u32::from(*slot)); }
+    if registry.instructions.len() >= MARKER_COUNT { return None; }
+    let marker = u32::from(MARKER_BASE) + registry.instructions.len() as u32;
+    let slot = marker as u16;
+    registry.instructions.push(instruction);
+    registry.slots.insert(instruction, slot);
+    Some(marker)
+}
+
+/// Resolves only markers previously emitted by `rewrite_marker`; arbitrary UDFs
+/// remain guest exceptions.
+pub fn original_for_marker(marker: u32) -> Option<u32> {
+    let slot = marker.checked_sub(u32::from(MARKER_BASE))?;
+    if slot >= MARKER_COUNT as u32 { return None; }
+    PAC_MARKERS.get()?.lock().ok()?.instructions.get(slot as usize).copied()
+}
+
+/// True when the word belongs to the reserved selective-translation marker range.
+pub fn is_marker(marker: u32) -> bool {
+    (u32::from(MARKER_BASE)..u32::from(MARKER_BASE) + MARKER_COUNT as u32).contains(&marker)
+        && original_for_marker(marker).is_some()
+}
+
+/// Rewrites only recognized PAC operations. Ordinary A64 words are left untouched.
+pub fn translate_instruction(word: u32) -> Option<u32> {
+    let masked = word & 0xffff_fc00;
+    let generic_pac = matches!(masked, 0xdac1_0000 | 0xdac1_0400 | 0xdac1_0800 | 0xdac1_0c00
+        | 0xdac1_1000 | 0xdac1_1400 | 0xdac1_1800 | 0xdac1_1c00);
+    let auth_branch = matches!(masked, 0xd71f_0800 | 0xd71f_0c00 | 0xd73f_0800 | 0xd73f_0c00);
+    (decode_hint(word).is_some() || generic_pac || auth_branch).then(|| rewrite_marker(word)).flatten()
+}
+
+/// Generate one process-wide software key set from the kernel CSPRNG. Failure is
+/// explicit; a predictable fallback key would turn this compatibility layer into a
+/// silent authentication bypass.
+pub fn software_keys() -> Option<Keys> {
+    static KEYS: OnceLock<Option<Keys>> = OnceLock::new();
+    *KEYS.get_or_init(|| {
+        let mut bytes = [0u8; 64];
+        let mut at = 0usize;
+        while at < bytes.len() {
+            // SAFETY: the buffer is writable for the remaining length.
+            let n = unsafe { libc::getrandom(bytes[at..].as_mut_ptr().cast(), bytes.len() - at, 0) };
+            if n < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted { continue; }
+                return None;
+            }
+            if n == 0 { return None; }
+            at += n as usize;
+        }
+        let mut words = [0u64; 8];
+        for (i, chunk) in bytes.chunks_exact(8).enumerate() { words[i] = u64::from_ne_bytes(chunk.try_into().ok()?); }
+        Some(Keys { ia: [words[0], words[1]], ib: [words[2], words[3]], da: [words[4], words[5]], db: [words[6], words[7]] })
+    })
+}
+
+/// Emulates the supported translated subset and updates guest registers. `Ok(None)`
+/// means a normal continuation; `Ok(Some(pc))` is an authenticated return target.
+/// Authentication errors are returned to the caller so it can raise a guest fault.
+pub fn emulate(word: u32, x: &mut [u64; 31], sp: u64, pc: u64, keys: Keys, va_bits: u8) -> Result<Option<u64>, Error> {
+    let rd = (word & 31) as usize;
+    if let Some(hint) = decode_hint(word) {
+        return match hint {
+            Hint::Paciasp => { x[30] = sign(x[30], sp, Key::Ia, keys, va_bits)?; Ok(None) },
+            Hint::Pacibsp => { x[30] = sign(x[30], sp, Key::Ib, keys, va_bits)?; Ok(None) },
+            Hint::Autiasp => { x[30] = authenticate(x[30], sp, Key::Ia, keys, va_bits)?; Ok(None) },
+            Hint::Autibsp => { x[30] = authenticate(x[30], sp, Key::Ib, keys, va_bits)?; Ok(None) },
+            Hint::Retaa => Ok(Some(authenticate(x[30], sp, Key::Ia, keys, va_bits)?)),
+            Hint::Retab => Ok(Some(authenticate(x[30], sp, Key::Ib, keys, va_bits)?)),
+            Hint::Xpaci { rd } | Hint::Xpacd { rd } => {
+                if rd != 31 { x[rd as usize] = strip(x[rd as usize], va_bits)?; }
+                Ok(None)
+            }
+        };
+    }
+    let branch = word & 0xffff_fc00;
+    if let Some((key, link)) = match branch {
+        0xd71f_0800 => Some((Key::Ia, false)),
+        0xd71f_0c00 => Some((Key::Ib, false)),
+        0xd73f_0800 => Some((Key::Ia, true)),
+        0xd73f_0c00 => Some((Key::Ib, true)),
+        _ => None,
+    } {
+        let target_reg = ((word >> 5) & 31) as usize;
+        let modifier_reg = (word & 31) as usize;
+        let modifier = if modifier_reg == 31 { sp } else { x[modifier_reg] };
+        let target = authenticate(if target_reg == 31 { 0 } else { x[target_reg] }, modifier, key, keys, va_bits)?;
+        if link { x[30] = pc.wrapping_add(4); }
+        return Ok(Some(target));
+    }
+    let opcode = word & 0xffff_fc00;
+    let rn = ((word >> 5) & 31) as usize;
+    let key = match opcode {
+        0xdac1_0000 | 0xdac1_1000 => Key::Ia,
+        0xdac1_0400 | 0xdac1_1400 => Key::Ib,
+        0xdac1_0800 | 0xdac1_1800 => Key::Da,
+        0xdac1_0c00 | 0xdac1_1c00 => Key::Db,
+        _ => return Err(Error::AuthenticationFailed),
+    };
+    let modifier = if rn == 31 { sp } else { x[rn] };
+    if rd == 31 { return Ok(None); } // XZR destination: the computed result is discarded.
+    if opcode & 0x1000 == 0 { x[rd] = sign(x[rd], modifier, key, keys, va_bits)?; }
+    else { x[rd] = authenticate(x[rd], modifier, key, keys, va_bits)?; }
+    Ok(None)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -253,5 +372,44 @@ mod tests {
         assert_eq!(decode_hint(0xdac143e7), Some(Hint::Xpaci { rd: 7 }));
         assert_eq!(decode_hint(0xdac147e7), Some(Hint::Xpacd { rd: 7 }));
         assert_eq!(decode_hint(0xd503201f), None)
+    }
+
+    #[test]
+    fn instruction_subset_signs_authenticates_and_rejects_bad_pointer() {
+        let mut x = [0u64; 31];
+        x[0] = 0x1234_5678_9000;
+        x[1] = 0x7fff_0000;
+        // PACIA x0, x1; AUTIA x0, x1.
+        assert_eq!(emulate(0xdac1_0020, &mut x, 0x7000, 0x5000, K, 48), Ok(None));
+        let signed = x[0];
+        assert_ne!(signed, 0x1234_5678_9000);
+        assert_eq!(emulate(0xdac1_1020, &mut x, 0x7000, 0x5004, K, 48), Ok(None));
+        assert_eq!(x[0], 0x1234_5678_9000);
+        x[0] = signed ^ (1 << 48);
+        assert_eq!(emulate(0xdac1_1020, &mut x, 0x7000, 0x5008, K, 48), Err(Error::AuthenticationFailed));
+    }
+
+    #[test]
+    fn executable_rewrite_has_a_resolvable_trap_marker() {
+        let original = 0xd503_233f; // paciasp
+        let marker = translate_instruction(original).expect("PACIASP is selectively translated");
+        assert!(is_marker(marker));
+        assert_eq!(original_for_marker(marker), Some(original));
+        assert_eq!(translate_instruction(0xd503_201f), None); // ordinary NOP remains native
+    }
+
+    #[test]
+    fn authenticated_link_branch_and_retaa_preserve_guest_pc_and_lr() {
+        let target = 0x1234_5678_9000;
+        let modifier = 0x7fff_0000;
+        let mut x = [0u64; 31];
+        x[9] = sign(target, modifier, Key::Ia, K, 48).unwrap();
+        x[1] = modifier;
+        assert_eq!(emulate(0xd73f_0921, &mut x, 0x7000, 0x4000, K, 48), Ok(Some(target)));
+        assert_eq!(x[30], 0x4004);
+        x[30] = sign(0x4004, 0x7000, Key::Ia, K, 48).unwrap();
+        assert_eq!(emulate(0xd65f_0bff, &mut x, 0x7000, target, K, 48), Ok(Some(0x4004)));
+        x[9] ^= 1 << 48;
+        assert_eq!(emulate(0xd73f_0921, &mut x, 0x7000, 0x4000, K, 48), Err(Error::AuthenticationFailed));
     }
 }

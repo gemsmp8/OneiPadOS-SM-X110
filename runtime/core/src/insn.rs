@@ -186,13 +186,17 @@ pub fn text_fixup(text: &mut [u32]) -> u32 {
     let mut count = 0;
     for word in text.iter_mut() {
         let (insn, rt) = (*word & 0xffff_ffe0, *word & 31);
-        *word = match insn {
+        let fixed = match insn {
             _ if svc && *word == SVC_80 => SVC_MARK,
             0xd53b_d060 => 0xd53b_d040 | rt, // mrs xN, TPIDRRO_EL0 -> mrs xN, TPIDR_EL0
             0xd53b_d040 => 0xd280_0000 | rt, // mrs xN, TPIDR_EL0   -> mov xN, #0
             0xd51b_d040 => 0xd503_201f,      // msr TPIDR_EL0, xN   -> nop
-            _ => continue,
+            _ => match crate::pac::translate_instruction(*word) {
+                Some(marker) => marker,
+                None => continue,
+            },
         };
+        *word = fixed;
         count += 1;
     }
     count

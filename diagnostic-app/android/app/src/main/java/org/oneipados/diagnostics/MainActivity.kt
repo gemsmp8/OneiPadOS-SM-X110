@@ -45,6 +45,7 @@ class MainActivity : Activity() {
         actions2.addView(button("Export report") { exportReport() }, weighted())
         actions2.addView(button("Check root") { checkRoot() }, weighted())
         root.addView(actions2)
+        root.addView(button("Run Vulkan GPU tests") { runVulkanTests() })
         root.addView(button("Import runtime ZIP and run self-test (KernelSU)") { chooseRuntime() })
         root.addView(TextView(this).apply {
             text = "Vulkan tests render an offscreen triangle and sample a checker texture in a fragment shader, then verify pixel readback. The panel test draws a moving triangle and bitmap texture using Android's accelerated Surface Canvas; its FPS is a host-presentation measurement, not iPadOS or Vulkan FPS. Root check may show a prompt from your root manager."
@@ -78,6 +79,15 @@ class MainActivity : Activity() {
     private fun appendResult(value: String) {
         lastReport += "\n\n$value"
         report.text = lastReport
+    }
+
+    private fun runVulkanTests() {
+        appendResult("Vulkan diagnostic suite: RUNNING (native Vulkan; offscreen triangle, checker texture sampling/readback, and fenced GPU benchmark)")
+        thread(name = "oneios-vulkan-tests") {
+            val value = try { NativeDiag.vulkanTests() }
+            catch (e: Throwable) { "Vulkan diagnostic suite: FAIL ${e.javaClass.simpleName}: ${e.message}" }
+            runOnUiThread { appendResult(value) }
+        }
     }
 
     private fun copyReport() {
@@ -175,8 +185,10 @@ class MainActivity : Activity() {
             "app-UID execution: unavailable (${e.javaClass.simpleName}: ${e.message})"
         }
         val target = "/data/local/tmp/oneipados-sm-x110-runtime"
-        val command = "set -e; rm -rf '$target'; mkdir -p '$target'; cp -R '${rootDir.absolutePath}/.' '$target/'; chmod 0755 '$target/bin/xnuhost'; '$target/bin/xnuhost' --selftest"
-        val suCandidates = listOf("su", "/system/bin/su", "/system/xbin/su", "/data/adb/ksu/bin/su")
+        val command = "echo ROOT_UID=\$(id -u); set -e; rm -rf '$target'; mkdir -p '$target'; cp -R '${rootDir.absolutePath}/.' '$target/'; chmod 0755 '$target/bin/xnuhost'; '$target/bin/xnuhost' --selftest"
+        // Use the root manager's supported `su` entry points first. Direct execution of KernelSU's
+        // private /data/adb path can be denied by Android's app-domain execute policy.
+        val suCandidates = listOf("su", "/system/bin/su", "/system/xbin/su")
         var lastError = "no su command was executable"
         for (su in suCandidates) {
             try {
@@ -188,7 +200,12 @@ class MainActivity : Activity() {
                 val exited = process.waitFor(120, TimeUnit.SECONDS)
                 if (!exited) { process.destroyForcibly(); reader.join(2000); return "KernelSU runtime self-test: TIMEOUT after 120 s\n$unprivileged\n${captured}" }
                 reader.join(3000)
-                return "KernelSU runtime self-test: ${if (process.exitValue() == 0) "PASS" else "FAIL"} exit=${process.exitValue()}\nZIP_entries=$entries expanded_bytes=$expanded\n$unprivileged\n${captured.toString().trim()}"
+                val output = captured.toString().trim()
+                if (!output.contains("ROOT_UID=0")) {
+                    lastError = "$su returned exit=${process.exitValue()} without uid 0: $output"
+                    continue
+                }
+                return "KernelSU runtime self-test: ${if (process.exitValue() == 0) "PASS" else "RUNTIME SELF-TEST FAILED"} root=PASS exit=${process.exitValue()}\nZIP_entries=$entries expanded_bytes=$expanded\n$unprivileged\n$output"
             } catch (e: Exception) { lastError = "$su: ${e.javaClass.simpleName}: ${e.message}" }
         }
         return "KernelSU runtime self-test: FAIL could not start su command ($lastError). ZIP_entries=$entries expanded_bytes=$expanded\n$unprivileged"

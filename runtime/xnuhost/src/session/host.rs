@@ -109,6 +109,9 @@ pub fn host_facts() {
         let va_bits = user_va_bits();
         // SAFETY: getauxval has no preconditions.
         let paca = unsafe { libc::getauxval(libc::AT_HWCAP) } & HWCAP_PACA != 0;
+        // Seed before the task factory forks, so every task inherits the same software keys and
+        // arm64e pointers remain interoperable across the hosted process tree.
+        let software_pac_keys = !paca && xh_core::pac::software_keys().is_some();
         let by_fork = paca && pac::shared_by_fork();
         let by_thread = paca && pac::shared_by_threads();
         // SAFETY: a no-op call (no keys named): it only asks whether per-thread key control exists.
@@ -126,6 +129,7 @@ pub fn host_facts() {
             }
         });
         let info = hostcalls::info();
+        logi!("host: software PAC keys={} (kernel CSPRNG, initialized before task factory fork)", if software_pac_keys { "ready" } else { "not available" });
         let pac = if !paca {
             "no"
         } else if info.features & XH_FEATURE_PAC != 0 {
@@ -234,6 +238,7 @@ fn native_wx_probe() -> Result<(u64, usize), String> {
 
 /// --selftest: what must hold on a phone before anything else is worth trying. The process's exit code: 0 or 1.
 pub fn selftest(config: &Config) -> i32 {
+    logi!("selftest: xnuhost version={} git={}", env!("CARGO_PKG_VERSION"), env!("ONEIOS_GIT_COMMIT"));
     let info = hostcalls::info();
     let page_compatible = info.host_page_size != 0
         && info.host_page_size <= GUEST_PAGE_SIZE
@@ -247,7 +252,7 @@ pub fn selftest(config: &Config) -> i32 {
         page_compatible
     );
     logi!(
-        "selftest: pointer authentication={} (software PAC reference model present; instruction translator unavailable)",
+        "selftest: pointer authentication={} (selective PAC/AUT, authenticated branch/return rewriting and trap emulation are implemented; guest fixture is compiled but awaits an SM-X110 run)",
         if pac_available { "native shared keys" } else { "BLOCKED: host has no PACA; arm64e guest must not start" }
     );
     logi!("selftest: user address space={} bits (requires at least 39)", info.user_va_bits);

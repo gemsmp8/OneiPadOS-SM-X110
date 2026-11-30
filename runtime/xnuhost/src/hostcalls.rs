@@ -9,6 +9,11 @@ use std::cell::UnsafeCell;
 use std::sync::Mutex;
 use xnuhost_abi::XhInfo;
 
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" {
+    fn __clear_cache(begin: *mut u8, end: *mut u8);
+}
+
 /// `g_info`: written by main before the vCPUs start, then only read (the kernel holds a pointer to it).
 struct Info(UnsafeCell<XhInfo>);
 // SAFETY: written only through update_info (under WRITE, before the kernel runs), read everywhere after.
@@ -211,7 +216,14 @@ mod calls {
             return 0;
         }
         // SAFETY: the kernel passes `size` bytes of user text it owns, 4-aligned (checked).
-        xh_core::insn::text_fixup(unsafe { std::slice::from_raw_parts_mut(text as *mut u32, (size / 4) as usize) })
+        let changed = xh_core::insn::text_fixup(unsafe { std::slice::from_raw_parts_mut(text as *mut u32, (size / 4) as usize) });
+        #[cfg(target_arch = "aarch64")]
+        if changed != 0 {
+            // SAFETY: the hostcall's range is the writable text range just rewritten above; clear its instruction
+            // cache before the task factory can protect it executable. PAC hint encodings otherwise execute as NOPs.
+            unsafe { __clear_cache(text.cast(), text.cast::<u8>().add(size as usize)); }
+        }
+        changed
     }
 
     pub(crate) unsafe extern "C" fn task_create(_cpu: *mut XhCpu, out: *mut u64) -> i64 {

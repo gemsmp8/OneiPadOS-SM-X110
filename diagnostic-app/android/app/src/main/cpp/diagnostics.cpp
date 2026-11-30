@@ -118,7 +118,15 @@ std::string vulkan_triangle() {
     VkPhysicalDevice chosen = phys[0]; VkPhysicalDeviceProperties props{}; vkGetPhysicalDeviceProperties(chosen, &props);
     uint32_t ext_count = 0; vkEnumerateDeviceExtensionProperties(chosen, nullptr, &ext_count, nullptr);
     std::vector<VkExtensionProperties> dev_ext(ext_count); vkEnumerateDeviceExtensionProperties(chosen, nullptr, &ext_count, dev_ext.data());
-    std::ostringstream device_report; device_report << "Vulkan device=" << props.deviceName << " api=" << VK_VERSION_MAJOR(props.apiVersion) << "." << VK_VERSION_MINOR(props.apiVersion)
+    std::string driver_name = "unavailable";
+    if (props.apiVersion >= VK_API_VERSION_1_2 || has_extension(dev_ext, "VK_KHR_driver_properties")) {
+        VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        properties2.pNext = &driver;
+        vkGetPhysicalDeviceProperties2(chosen, &properties2);
+        if (driver.driverName[0]) driver_name = driver.driverName;
+    }
+    std::ostringstream device_report; device_report << "Vulkan device=" << props.deviceName << " driver=" << driver_name << " api=" << VK_VERSION_MAJOR(props.apiVersion) << "." << VK_VERSION_MINOR(props.apiVersion)
       << " vendor=0x" << std::hex << props.vendorID << " device=0x" << props.deviceID << std::dec
       << " external_memory_fd=" << has_extension(dev_ext, "VK_KHR_external_memory_fd")
       << " external_memory_dma_buf=" << has_extension(dev_ext, "VK_EXT_external_memory_dma_buf")
@@ -577,4 +585,15 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_oneipados_diagnostics_NativeDiag_c
     }
     o << "Vulkan diagnostic suite: END\n";
     return env->NewStringUTF(o.str().c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_org_oneipados_diagnostics_NativeDiag_vulkanTests(JNIEnv* env, jclass) {
+    try {
+        return env->NewStringUTF((std::string("Vulkan diagnostic suite: BEGIN\n") + vulkan_triangle()
+            + "\nVulkan presentation: NOT RUN (no Vulkan swapchain/surface test in this build)\nVulkan diagnostic suite: END").c_str());
+    } catch (const std::exception& e) {
+        return env->NewStringUTF((std::string("Vulkan diagnostic suite: FAIL exception=") + e.what()).c_str());
+    } catch (...) {
+        return env->NewStringUTF("Vulkan diagnostic suite: FAIL unknown native exception");
+    }
 }

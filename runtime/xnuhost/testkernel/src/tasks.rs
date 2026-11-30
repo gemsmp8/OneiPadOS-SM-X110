@@ -588,11 +588,27 @@ pub(crate) fn test_tasks() {
             (10, 0xf940_0020), // ldr x0, [x1]     (test_xcall: spin, never trapping, until the word is set)
             (11, 0xb4ff_ffe0), // cbz x0, .-4
             (12, 0xd420_0020), // brk #1
+            (13, 0xd280_0540), // mov x0, #42 (PAC translation fixture)
+            (14, 0xd282_4681), // mov x1, #0x1234 (PAC modifier)
+            (15, 0xdac1_0020), // pacia x0, x1
+            (16, 0xdac1_1020), // autia x0, x1
+            (17, 0x1000_00a9), // adr x9, +20 (target at instruction 22)
+            (18, 0xdac1_0029), // pacia x9, x1
+            (19, 0xd73f_0921), // blraa x9, x1; returns to instruction 20
+            (20, 0xd420_0020), // brk #1: execution resumes here after authenticated return
+            (22, 0xd503_233f), // paciasp in the called guest function
+            (23, 0xd65f_0bff), // retaa to the signed link register
+            (24, 0xd280_0540), // mov x0, #42 (invalid-auth fixture)
+            (25, 0xd282_4681), // mov x1, #0x1234
+            (26, 0xdac1_0020), // pacia x0, x1
+            (27, 0xd2e0_0022), // mov x2, #1, lsl #48 (corrupt one PAC bit)
+            (28, 0xca02_0000), // eor x0, x0, x2
+            (29, 0xdac1_1020), // autia x0, x1 must be rejected by software authentication
         ],
     );
     // As the kernel does with a page of signed text before it maps it: on a host with no seccomp the svc becomes the
     // undefined instruction thread_run reports as a system call.
-    host!(text_fixup(c, code.cast(), 13 * 4));
+    host!(text_fixup(c, code.cast(), 30 * 4));
     let (code_va, data_va) = (0x1_0000_0000u64, 0x2_0000_0000u64);
     check(
         host!(task_map(c, task, code_va, 0x4000, XH_PROT_READ | XH_PROT_EXEC, code_pa)) == 0,
@@ -723,6 +739,25 @@ pub(crate) fn test_tasks() {
         "a looping thread is preempted by the timer",
     );
     take_irqs(c);
+    st.pc = code_va + 13 * 4;
+    st.x[0] = 0;
+    st.x[1] = 0;
+    // SAFETY: code_words returned the writable kernel mapping of this allocated code page.
+    let (pacia_marker, autia_marker) = unsafe { (code.add(15).read(), code.add(16).read()) };
+    // SAFETY: same writable code mapping as above.
+    let (branch_marker, paciasp_marker, retaa_marker) = unsafe { (code.add(19).read(), code.add(22).read(), code.add(23).read()) };
+    let pac_markers = [pacia_marker, autia_marker, branch_marker, paciasp_marker, retaa_marker]
+        .iter().all(|word| (0x8000..=0xffff).contains(word));
+    check(pac_markers, "text_fixup replaced PAC/AUT/BLRAA/PACIASP/RETAA with reserved UDF markers");
+    check(
+        run(st, &mut trap) && trap.kind == XH_TRAP_BRK && st.pc == code_va + 20 * 4 && st.x[0] == 42,
+        "guest PACIA/AUTIA and BLRAA/PACIASP/RETAA traps were emulated and native execution resumed to BRK",
+    );
+    st.pc = code_va + 24 * 4;
+    check(
+        run(st, &mut trap) && trap.kind == XH_TRAP_FAULT && trap.signo == 11 && trap.far == st.x[0],
+        "guest AUTIA rejected a deliberately corrupted signed pointer as a guest fault",
+    );
     check(TIMER_FIRES.load(Relaxed) == fires + 1, "and the timer interrupt is then taken by the kernel");
     check(host!(thread_destroy(c, thread)) == 0, "thread_destroy");
     check(host!(task_unmap(c, task, data_va, 0x4000)) == 0, "task_unmap");

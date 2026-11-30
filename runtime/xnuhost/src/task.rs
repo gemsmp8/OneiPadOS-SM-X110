@@ -1880,8 +1880,56 @@ mod machine {
     /// The perf counts of an iOS thread's turn by its class (cpu::hint_class).
     const CLASS_TICKS: [Count; 4] = [Count::TicksRt, Count::TicksUi, Count::TicksDefault, Count::TicksBg];
 
-    /// Runs the thread from `state` until it traps; `state` is then the trapped state. Blocks the vCPU.
+    /// Runs a task until a guest-visible trap. PAC marker traps are interpreted here and the
+    /// same Linux thread is resumed with its updated guest registers, so the interpreter is
+    /// part of the normal hosted execution hand-off rather than a host-only probe.
     pub fn thread_run(v: &Vcpu, handle: u64, state: &mut XhUserState, trap: &mut XhTrap) -> i64 {
+        const TRANSLATED_STEP_LIMIT: usize = 4096;
+        for _ in 0..TRANSLATED_STEP_LIMIT {
+            let rc = thread_run_once(v, handle, state, trap);
+            if rc != 0 || trap.kind != XH_TRAP_ILLEGAL { return rc; }
+            let Some(original) = xh_core::pac::original_for_marker(trap.insn) else { return rc; };
+            let Some(keys) = xh_core::pac::software_keys() else {
+                trap.kind = XH_TRAP_FAULT;
+                trap.signo = libc::SIGSEGV as u32;
+                trap.far = state.pc;
+                return 0;
+            };
+            match xh_core::pac::emulate(original, &mut state.x, state.sp, state.pc, keys, hostcalls::info().user_va_bits as u8) {
+                Ok(Some(target)) => state.pc = target,
+                Ok(None) => state.pc = state.pc.wrapping_add(4),
+                Err(_) => {
+                    // Invalid authentication becomes a guest data/instruction fault; never strip or accept the bad PAC.
+                    trap.kind = XH_TRAP_FAULT;
+                    trap.signo = libc::SIGSEGV as u32;
+                    trap.esr = 0;
+                    let op = original & 0xffff_fc00;
+                    let reg = if matches!(op, 0xd71f_0800 | 0xd71f_0c00 | 0xd73f_0800 | 0xd73f_0c00) {
+                        ((original >> 5) & 31) as usize
+                    } else if matches!(xh_core::pac::decode_hint(original), Some(
+                        xh_core::pac::Hint::Paciasp | xh_core::pac::Hint::Pacibsp |
+                        xh_core::pac::Hint::Autiasp | xh_core::pac::Hint::Autibsp |
+                        xh_core::pac::Hint::Retaa | xh_core::pac::Hint::Retab
+                    )) {
+                        30
+                    } else {
+                        (original & 31) as usize
+                    };
+                    trap.far = if reg == 31 { state.sp } else { state.x[reg] };
+                    return 0;
+                }
+            }
+        }
+        *trap = XhTrap::default();
+        trap.kind = XH_TRAP_ILLEGAL;
+        trap.signo = libc::SIGILL as u32;
+        trap.far = state.pc;
+        trap.insn = 0;
+        0
+    }
+
+    /// One native guest-thread hand-off, returning its first Linux trap to `thread_run`.
+    fn thread_run_once(v: &Vcpu, handle: u64, state: &mut XhUserState, trap: &mut XhTrap) -> i64 {
         let Some(th) = thread_of(handle) else { return neg(libc::ESRCH) };
         let t = &TASKS[th.task.load(Relaxed) as usize];
         let tp = trap_page(handle as u32);
@@ -2159,7 +2207,7 @@ mod machine {
         // the kernel does not log that process's exceptions (the first 64 of a run).
         static TOLD: AtomicU32 = AtomicU32::new(0);
         let outside = trap.kind == XH_TRAP_FAULT && (trap.far < 0x1_0000_0000 || trap.far >= BASE.load(Relaxed));
-        if outside || trap.kind == XH_TRAP_ILLEGAL || trap.kind == XH_TRAP_BRK {
+        if outside || (trap.kind == XH_TRAP_ILLEGAL && !xh_core::pac::is_marker(trap.insn)) || trap.kind == XH_TRAP_BRK {
             FATAL.fetch_add(1, Relaxed);
             if TOLD.fetch_add(1, Relaxed) < 64 {
                 logi!(

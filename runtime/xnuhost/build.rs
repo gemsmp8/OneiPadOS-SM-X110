@@ -59,8 +59,16 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(amdgpu_layout)");
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let repo = manifest.join("../..");
+    let commit = std::env::var("GITHUB_SHA").ok().filter(|s| s.len() == 40).or_else(|| {
+        Command::new("git").args(["-C", repo.to_str()?, "rev-parse", "HEAD"]).output().ok()
+            .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    }).filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or_else(|| "unavailable".into());
+    println!("cargo:rustc-env=ONEIOS_GIT_COMMIT={commit}");
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     if os != "android" {
-        let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+        let here = manifest.clone();
         let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
         amdgpu_layout(&here, &out);
     }
@@ -68,7 +76,7 @@ fn main() {
         return;
     }
     println!("cargo::rustc-cfg=xh_machine");
-    let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let here = manifest;
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let stub = here.join("stub");
     for watched in ["build.sh", "Cargo.toml", "Cargo.lock", "build.rs", "stub.ld", "src"] {
