@@ -3,6 +3,9 @@ name: Tab A9 port build
 on:
   push:
     branches: [port/mt6789-sm-x110]
+    paths:
+      - 'runtime/**'
+      - 'diagnostic-app/**'
   pull_request:
   workflow_dispatch:
     inputs:
