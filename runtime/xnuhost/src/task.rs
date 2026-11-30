@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 28929)
-Total output lines: 2488
-
 // SPDX-License-Identifier: MIT
 //! Port of task.c. iOS tasks as Linux processes (docs/booter.md, "Tasks"). Linux and AArch64 only.
 //!   factory   forked from xnuhost before it has threads or the RAM mapped. It never execs, so it and every task it
@@ -891,7 +888,789 @@ mod machine {
                 libc::close(pair[0]);
                 libc::setpgid(0, 0);
             }
-            factory_main(pair[1…8929 tokens truncated…        t.pid(),
+            factory_main(pair[1]);
+        }
+        // SAFETY: our descriptors.
+        unsafe {
+            libc::close(pair[1]);
+            libc::fcntl(pair[0], libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        SOCK.store(pair[0], Release);
+        FACTORY.store(factory, Release);
+        // xnuhost keeps the region reserved but needs none of it; leave it mapped so nothing else lands there.
+        if std::thread::Builder::new().name("xnuhost-taskrd".into()).spawn(reader_main).is_err() {
+            return Err(crate::mem::SetupFailed);
+        }
+        AVAILABLE.store(true, Release);
+        SECCOMP.store(seccomp, Release);
+        logi!(
+            "tasks: factory pid {}, stub region 0x{:x}, stub {} bytes, filter {} instructions; hand-off spins {} us (vCPU) \
+             and {} us (iOS thread), maps {}",
+            factory,
+            base,
+            text,
+            cfg.filter_length,
+            SPIN_HOST.load(Relaxed) * 1_000_000 / hz,
+            SPIN_TASK.load(Relaxed) * 1_000_000 / hz,
+            if c.map_defer { "carried by the next release (map-defer=1)" } else { "ordered one by one (map-defer=0)" }
+        );
+        if c.task_trim {
+            TRIM_IDLE_S.store(c.task_trim_idle.max(1), Relaxed);
+            TRIM_ON.store(true, Relaxed);
+            if std::thread::Builder::new().name("xnuhost-trim".into()).spawn(trim_main).is_err() {
+                TRIM_ON.store(false, Relaxed);
+                loge!("tasks: trim: no thread: idle tasks keep their host mappings");
+            } else {
+                logi!(
+                    "tasks: trim: a task with no thread released for {} s has its host mappings dropped (task-trim=1): \
+                     their page tables and VMAs go back to the host, and it faults in again what it touches; tasks idle \
+                     {} s when host MemAvailable is {}",
+                    c.task_trim_idle.max(1),
+                    trim_idle_s(c.task_trim_idle, true),
+                    crate::config::trim_pressure_limit_text(None)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Every 60 s from the main loop: the tasks' line when a count moved (health_line).
+    pub fn tick() {
+        static LAST: Mutex<(u64, TaskCounts)> =
+            Mutex::new((0, TaskCounts { made: 0, refused: 0, ended: 0, died: 0, fatal: 0, live: 0, most: 0 }));
+        let now = xh_core::time::monotonic_ns() / 1_000_000_000;
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.0 == 0 {
+            last.0 = now;
+            return;
+        }
+        if now - last.0 < 60 {
+            return;
+        }
+        let mut c = tables().counts;
+        c.fatal = FATAL.load(Relaxed);
+        if let Some(line) = health_line(&c, &last.1, now - last.0) {
+            logi!("{}", line);
+        }
+        if TRIM_ON.load(Relaxed) {
+            let mut s = trim_state();
+            let idle_s = TRIM_IDLE_S.load(Relaxed);
+            if let Some(line) = trim_line(&s.counts, &s.said, now - last.0, &s.look, s.most_awake, s.most_ns, idle_s) {
+                logi!("{}", line);
+            }
+            s.said = s.counts;
+            s.most_awake = s.look.awake;
+            s.most_ns = 0;
+        }
+        *last = (now, c);
+    }
+
+    // ---- the trim (docs/booter.md 2.6, "The trim") -------------------------------------------------------------------
+    // Every iOS task is a Linux process, and each page the kernel fills for it is an mmap of one 16 KiB page of the RAM
+    // memfd there (task_map): one VMA (pages next to each other in both the address and the memfd merge, most do not)
+    // and a share of 4 KiB page tables. The host keeps all of it as long as the task lives, idle or not: on the phone
+    // (2026-11-23) page tables 2.0-2.7 MiB a task (683-818 MiB for 204-353 tasks) and about as much again of kernel
+    // memory no line named, 3.9 MiB a task in all, which ram=auto had to leave beside the guest. These mappings are the
+    // pmap's TLB (hosted_pmap.h): dropping them is always allowed, and a page the task touches again faults and is
+    // filled from the tables (the kernel's flush of a whole pmap does the same, hosted_tlb_flush_pmap). So a task none
+    // of whose threads has been released for task-trim-idle seconds gets one unmap of its whole iOS range [0, the stub
+    // region) from its service thread: Linux frees its VMAs and page tables there at once.
+
+    /// task-trim; its idle time (seconds); the host under its headroom (memory.rs's pressure look: then TASK_TRIM_IDLE_PRESSED s).
+    static TRIM_ON: AtomicBool = AtomicBool::new(false);
+    static TRIM_IDLE_S: AtomicU32 = AtomicU32::new(crate::config::TASK_TRIM_IDLE);
+    static TRIM_PRESSED: AtomicBool = AtomicBool::new(false);
+
+    struct TrimState {
+        counts: TrimCounts,
+        /// the counts at the last line
+        said: TrimCounts,
+        look: TrimLook,
+        /// the most awake tasks at a look, and the slowest unmap (ns), since the last line
+        most_awake: u32,
+        most_ns: u64,
+        first_said: bool,
+    }
+    const NO_TRIMS: TrimCounts = TrimCounts { trims: 0, pressed: 0, failed: 0, pte_before: 0, pte_after: 0, ns: 0 };
+    static TRIM: Mutex<TrimState> = Mutex::new(TrimState {
+        counts: NO_TRIMS,
+        said: NO_TRIMS,
+        look: TrimLook { live: 0, awake: 0, trimmed: 0 },
+        most_awake: 0,
+        most_ns: 0,
+        first_said: false,
+    });
+    fn trim_state() -> MutexGuard<'static, TrimState> {
+        TRIM.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The main loop's pressure look (session/memory.rs): the host is under its headroom, or no longer.
+    pub fn trim_pressure(pressed: bool) {
+        TRIM_PRESSED.store(pressed, Relaxed);
+    }
+
+    /// The trim's thread, `xnuhost-trim`: nice 10 (below the vCPUs, never realtime), a look every 5 s (every second
+    /// when `task-trim-idle` is under 5 s, e.g. the test kernel's `task-trim-idle=1`). A look reads each live task's
+    /// atomics; a trim costs a read of the task's /proc status before and after and one order.
+    fn trim_main() {
+        // SAFETY: gettid and setpriority of this thread.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10) };
+        let hz = cpu::counter_hz().max(1);
+        loop {
+            let sleep_s = trim_idle_s(TRIM_IDLE_S.load(Relaxed), TRIM_PRESSED.load(Relaxed)).min(5);
+            std::thread::sleep(Duration::from_secs(u64::from(sleep_s)));
+            if SOCK.load(Acquire) < 0 {
+                return; // the stop
+            }
+            let pressed = TRIM_PRESSED.load(Relaxed);
+            let base_idle_s = TRIM_IDLE_S.load(Relaxed);
+            let idle_s = trim_idle_s(base_idle_s, pressed);
+            let idle = u64::from(idle_s) * hz;
+            let cooldown = u64::from(trim_cooldown_s(base_idle_s)) * hz;
+            let awake_for = u64::from(base_idle_s) * hz;
+            let mut look = TrimLook::default();
+            for t in TASKS.iter() {
+                if !t.used.load(Acquire) || t.dead() || t.killing.load(Relaxed) || t.pid() <= 0 {
+                    continue;
+                }
+                look.live += 1;
+                let now = cpu::counter();
+                let last = t.last_release.load(Relaxed);
+                if now.saturating_sub(last) < awake_for {
+                    look.awake += 1;
+                }
+                if trim_due(
+                    now,
+                    last,
+                    t.last_trim.load(Relaxed),
+                    t.running.load(SeqCst),
+                    t.trimmed.load(Relaxed),
+                    idle,
+                    cooldown,
+                ) {
+                    trim_one(t, last, (now - last) / hz, pressed);
+                }
+                look.trimmed += t.trimmed.load(Relaxed) as u32;
+            }
+            let mut s = trim_state();
+            s.look = look;
+            s.most_awake = s.most_awake.max(look.awake);
+        }
+    }
+
+    /// One trim: the task's whole iOS range unmapped by its service thread (an order: the deferred maps and unmaps go
+    /// first, then this one undoes them too). Re-checks idle state after reading `/proc/{pid}/status` so a task woken
+    /// during that read is not unmapped out from under it; a release that arrives once the order begins runs into
+    /// faults and fills, as after any flush, and clears `trimmed` while `last_trim` enforces the re-trim cooldown.
+    fn trim_one(t: &Task, last: u64, idle_s: u64, pressed: bool) {
+        let pid = t.pid();
+        let status = format!("/proc/{pid}/status");
+        let pte = || xh_core::fs::proc_values(&status, &["VmPTE"])[0].unwrap_or(0);
+        let before = pte();
+        if t.running.load(SeqCst) != 0 || t.last_release.load(Relaxed) != last {
+            return;
+        }
+        t.trimmed.store(true, SeqCst);
+        if t.running.load(SeqCst) != 0 || t.last_release.load(Relaxed) != last {
+            t.trimmed.store(false, Relaxed);
+            return;
+        }
+        t.last_trim.store(cpu::counter().max(1), Relaxed);
+        let began = Instant::now();
+        let rc = order_as(t, &[XsOp { op: XS_OP_UNMAP, va: 0, size: BASE.load(Relaxed), ..ZERO_OP }], false);
+        let ns = began.elapsed().as_nanos() as u64;
+        let mut s = trim_state();
+        if rc < 0 {
+            // A task that died meanwhile is no failure. Either way it is not tried again before its next release.
+            if rc != neg(libc::ESRCH) {
+                s.counts.failed += 1;
+                if s.counts.failed <= 4 {
+                    loge!("tasks: trim: pid {}: the unmap of its iOS range failed: {}", pid, rc);
+                }
+            }
+            return;
+        }
+        drop(s);
+        let after = pte();
+        let mut s = trim_state();
+        s.counts.trims += 1;
+        s.counts.pressed += pressed as u64;
+        s.counts.pte_before += before;
+        s.counts.pte_after += after.min(before);
+        s.counts.ns += ns;
+        s.most_ns = s.most_ns.max(ns);
+        if !s.first_said {
+            s.first_said = true;
+            logi!(
+                "tasks: trim: the first: pid {} after {} s with no release: page tables {} KiB -> {} KiB (VmPTE), the unmap {} us",
+                pid,
+                idle_s,
+                before >> 10,
+                after >> 10,
+                ns / 1000
+            );
+        }
+    }
+
+    /// The iOS tasks alive now (the host's pressure line, session/memory.rs).
+    pub fn live() -> u32 {
+        tables().counts.live
+    }
+
+    pub fn shutdown() {
+        let sock = SOCK.swap(-1, AcqRel);
+        if sock < 0 {
+            return;
+        }
+        for t in TASKS.iter().filter(|t| t.used.load(Relaxed) && !t.dead()) {
+            send(sock, &Message { kind: M_KILL, pid: t.pid(), slot: 0, status: 0 });
+        }
+        // SAFETY: our socket: the factory sees the hang-up and kills its group.
+        unsafe {
+            libc::shutdown(sock, libc::SHUT_RDWR);
+            libc::close(sock);
+        }
+        let factory = FACTORY.load(Relaxed);
+        if factory > 0 {
+            let mut status = 0;
+            for _ in 0..50 {
+                // SAFETY: waits for our child without blocking.
+                if unsafe { libc::waitpid(factory, &mut status, libc::WNOHANG) } != 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // SAFETY: our child.
+            unsafe { libc::kill(factory, libc::SIGKILL) };
+        }
+    }
+
+    // ---- orders to a task's service thread ---------------------------------------------------------------------------
+    fn task_of(handle: u64) -> Option<&'static Task> {
+        if handle == 0 || handle > MAX_TASKS as u64 {
+            return None;
+        }
+        let t = &TASKS[handle as usize - 1];
+        t.used.load(Acquire).then_some(t)
+    }
+
+    fn neg(e: i32) -> i64 {
+        -(e as i64)
+    }
+
+    /// Waits until the word is not 0, the task is dead, or the time is up: 0, -ESRCH, -ETIMEDOUT.
+    fn wait_word(t: &Task, word: *mut u32, seconds: u64) -> i64 {
+        // By the clock, not by the number of waits: a futex wait that a signal interrupts (the vCPU threads get them all
+        // the time: kicks, timers) returns at once, and a hundred of those are not ten seconds.
+        let until = Instant::now() + Duration::from_secs(seconds);
+        // SAFETY: a word of a mapped shared page.
+        let w = unsafe { AtomicU32::from_ptr(word) };
+        loop {
+            if w.load(Acquire) != 0 {
+                return 0;
+            }
+            if t.dead() {
+                return neg(libc::ESRCH);
+            }
+            if Instant::now() >= until {
+                return neg(libc::ETIMEDOUT);
+            }
+            futex(word, libc::FUTEX_WAIT, 0, Some(&libc::timespec { tv_sec: 0, tv_nsec: 100_000_000 }));
+        }
+    }
+
+    /// What every Linux thread of a task process is doing (state and system call from /proc), for the log, when the
+    /// process does not answer: "tid state syscall-number first-arguments".
+    fn log_task_threads(pid: i32) {
+        let dir = match std::fs::read_dir(format!("/proc/{pid}/task")) {
+            Ok(d) => d,
+            Err(e) => {
+                loge!("tasks: pid {}: no /proc entry ({})", pid, xh_core::sys::error_text(&e));
+                return;
+            }
+        };
+        for e in
+            dir.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(|c: char| c.is_ascii_digit())).take(24)
+        {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let state = std::fs::read_to_string(format!("/proc/{pid}/task/{name}/stat"))
+                .ok()
+                .and_then(|l| l.rfind(") ").and_then(|i| l[i + 2..].chars().next()))
+                .unwrap_or('?');
+            let call = std::fs::read_to_string(format!("/proc/{pid}/task/{name}/syscall"))
+                .ok()
+                .map(|l| l.chars().take(79).collect::<String>().lines().next().unwrap_or("").to_owned())
+                .filter(|l| !l.is_empty())
+                .unwrap_or_else(|| "?".to_owned());
+            loge!("tasks: pid {} thread {}: state {}, syscall {}", pid, name, state, call);
+        }
+    }
+
+    fn log_map_failure(t: &Task, op: &XsOp, how: &str) {
+        static TOLD: AtomicU32 = AtomicU32::new(0);
+        if op.result < 0 && TOLD.fetch_add(1, Relaxed) < 16 {
+            loge!(
+                "tasks: pid {}: a deferred {} (va 0x{:x}, size 0x{:x}, prot {}) failed {}: {}",
+                t.pid(),
+                if op.op == XS_OP_UNMAP { "unmap" } else { "map" },
+                op.va,
+                op.size,
+                op.prot,
+                how,
+                op.result
+            );
+        }
+    }
+
+    /// A taker's queued unmaps are done (or its task is gone): other releases of the task may go again. `lock` held.
+    fn unmaps_done(t: &Task) {
+        if t.unmaps_out.load(Relaxed) {
+            t.unmaps_out.store(false, SeqCst);
+        }
+    }
+
+    /// Copies `ops` to the shared ops array at `at`.
+    fn put_ops(dst: *mut XsOp, ops: &[XsOp]) {
+        // SAFETY: dst is an ops array of a slot page with room (the callers check the counts).
+        unsafe { ptr::copy_nonoverlapping(ops.as_ptr(), dst, ops.len()) };
+    }
+
+    fn get_op(src: *const XsOp, i: usize) -> XsOp {
+        // SAFETY: an entry of an ops array of a slot page, inside its count.
+        unsafe { ptr::read(src.add(i)) }
+    }
+
+    /// Takes the queue (qlock held): its entries go to `dst`; unmaps_out is set before npending goes to 0 (a release
+    /// that reads npending 0 from here reads unmaps_out set). Returns how many.
+    fn take_queue(t: &Task, q: &mut Queue, dst: *mut XsOp) -> usize {
+        let n = t.npending.load(Relaxed) as usize;
+        put_ops(dst, &q.pending[..n]);
+        if q.nunmaps != 0 {
+            t.unmaps_out.store(true, SeqCst);
+            q.nunmaps = 0;
+        }
+        t.npending.store(0, SeqCst);
+        n
+    }
+
+    fn order(t: &Task, ops: &[XsOp]) -> i64 {
+        order_as(t, ops, true)
+    }
+
+    /// An order; `timed`: its time goes to the vCPU's perf steps (not for the trim's, which has its own line).
+    fn order_as(t: &Task, ops: &[XsOp], timed: bool) -> i64 {
+        let sp = service_page(t.service_slot.load(Relaxed));
+        if ops.len() > XS_OPS_MAX - PENDING_MAX {
+            return neg(libc::EINVAL);
+        }
+        let mut placed = t.lock();
+        let mut q = t.qlock();
+        if t.dead() {
+            t.npending.store(0, SeqCst);
+            q.nunmaps = 0;
+            return neg(libc::ESRCH);
+        }
+        // The deferred maps and unmaps first, in their order: an unmap or protect after them must find them done.
+        // SAFETY: the ops array of the task's service page.
+        let sp_ops = unsafe { addr_of_mut!((*sp).ops) } as *mut XsOp;
+        let first = take_queue(t, &mut q, sp_ops);
+        drop(q);
+        // A flush (ops empty) whose deferred queue was already drained by a released thread while we waited for `t.lock()`
+        // has nothing left to send to the service thread (YMGPwcca/OneiOS bb950679).
+        if first == 0 && ops.is_empty() {
+            return 0;
+        }
+        // The service thread on the ordering vCPU's host CPU, as an iOS thread is (cpu-pin): the order is then a
+        // switch on that core and back, not the wake-up of another core.
+        let epoch = PLACE_EPOCH.load(Acquire);
+        if let (Some(place), Some(v)) = (cpu::place_hook(), cpu::current()) {
+            if needs_place(placed.vcpu, placed.epoch, v.index(), epoch) {
+                place(t.pid(), v.index());
+                placed.vcpu = (v.index() + 1) as u8;
+                placed.epoch = epoch;
+            }
+        }
+        // SAFETY: room for first + ops (checked above: at most PENDING_MAX queued).
+        put_ops(unsafe { sp_ops.add(first) }, ops);
+        word!(sp, count).store((first + ops.len()) as u32, Relaxed);
+        let t0 = cpu::counter();
+        word!(sp, done).store(0, Release);
+        word!(sp, request).store(1, Release);
+        // SAFETY: a field address of the mapped service page.
+        futex(unsafe { addr_of_mut!((*sp).request) }, libc::FUTEX_WAKE, 1, None);
+        let began = Instant::now();
+        // SAFETY: as above.
+        let rc = wait_word(t, unsafe { addr_of_mut!((*sp).done) }, 10);
+        let took_ms = began.elapsed().as_millis();
+        // An order the task's service thread takes long over, or never answers, stalls the vCPU that gave it: say
+        // which. (A flush has no order of its own: its first queued entry is named; the C read a null pointer there.)
+        if rc != 0 || took_ms >= 1000 {
+            let o = ops.first().copied().unwrap_or_else(|| get_op(sp_ops, 0));
+            loge!(
+                "tasks: pid {}: order {} (va 0x{:x}, size 0x{:x}, prot {}) {} after {} ms",
+                t.pid(),
+                o.op,
+                o.va,
+                o.size,
+                o.prot,
+                if rc != 0 { "was not answered" } else { "took long: answered" },
+                took_ms
+            );
+        }
+        if rc == neg(libc::ETIMEDOUT) {
+            log_task_threads(t.pid());
+        }
+        if let Some(o) = ops.first().filter(|_| timed) {
+            let step = match o.op {
+                XS_OP_MAP => Some(Step::OrderMap),
+                XS_OP_UNMAP | XS_OP_EXIT => Some(Step::OrderUnmap),
+                XS_OP_PROTECT => Some(Step::OrderProtect),
+                XS_OP_CLONE => Some(Step::OrderClone),
+                _ => None,
+            };
+            if let Some(step) = step {
+                perf::current().step(step, perf::ticks_ns(cpu::counter() - t0));
+            }
+        }
+        let mut result = rc;
+        if rc == 0 {
+            for i in 0..first {
+                log_map_failure(t, &get_op(sp_ops, i), "at the next order");
+            }
+            if let Some(r) = (0..ops.len()).map(|i| get_op(sp_ops, first + i).result).find(|&r| r < 0) {
+                result = r;
+            }
+        }
+        unmaps_done(t);
+        drop(placed);
+        result
+    }
+
+    static CREATING: Mutex<()> = Mutex::new(());
+
+    pub fn create() -> Result<u64, i64> {
+        if !available() && SOCK.load(Relaxed) < 0 {
+            return Err(neg(libc::ENOSYS));
+        }
+        // One creation at a time, from the choice of the table entry to the factory's answer. The wait for the answer
+        // gives TABLES up; without this, a second vCPU creating a task meanwhile took the same entry (not marked used
+        // yet) and the same answer: two address spaces of the kernel then shared one handle and one Linux process (a
+        // new process found the memory of another one in place), and the other process was lost.
+        let _one = CREATING.lock().unwrap_or_else(|e| e.into_inner());
+        let created = create_one();
+        if created.is_err() {
+            tables().counts.refused += 1;
+        }
+        created
+    }
+
+    fn create_one() -> Result<u64, i64> {
+        let mut tb = tables();
+        let Some(ti) = TASKS.iter().position(|t| !t.used.load(Relaxed)) else { return Err(neg(libc::EAGAIN)) };
+        let Some(slot) = slot_alloc(&mut tb) else { return Err(neg(libc::EAGAIN)) };
+        let t = &TASKS[ti];
+        t.dead.store(false, Relaxed);
+        t.zombie.store(false, Relaxed);
+        t.killing.store(false, Relaxed);
+        t.pid.store(0, Relaxed);
+        t.exit_status.store(0, Relaxed);
+        t.service_slot.store(slot, Relaxed);
+        *t.lock() = Placed { vcpu: 0, epoch: 0 };
+        t.qlock().nunmaps = 0;
+        t.npending.store(0, Relaxed);
+        t.running.store(0, Relaxed);
+        t.unmaps_out.store(false, Relaxed);
+        t.last_release.store(cpu::counter(), Relaxed);
+        t.last_trim.store(0, Relaxed);
+        t.trimmed.store(false, Relaxed);
+        tb.areas[ti] = [0; AREA_BYTES];
+        tb.reply_ready = false;
+        if !send(SOCK.load(Relaxed), &Message { kind: M_SPAWN, pid: 0, slot, status: 0 }) {
+            slot_free(&mut tb, slot);
+            return Err(neg(libc::EIO));
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while !tb.reply_ready {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            tb = REPLY.wait_timeout(tb, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        if !tb.reply_ready || tb.reply_pid <= 0 {
+            slot_free(&mut tb, slot);
+            return Err(if tb.reply_ready { tb.reply_pid as i64 } else { neg(libc::ETIMEDOUT) });
+        }
+        t.pid.store(tb.reply_pid, Relaxed);
+        t.used.store(true, Release);
+        tb.counts.made += 1;
+        tb.counts.live += 1;
+        tb.counts.most = tb.counts.most.max(tb.counts.live);
+        drop(tb);
+        let sp = service_page(slot);
+        // SAFETY: a field address of the mapped service page.
+        let rc = wait_word(t, unsafe { addr_of_mut!((*sp).ready) }, 10);
+        // SAFETY: a field of the mapped service page, written by the stub before it set `ready` (seen above).
+        let setup_error = unsafe { ptr::read_volatile(addr_of_mut!((*sp).setup_error)) };
+        let handle = ti as u64 + 1;
+        if rc != 0 || setup_error != 0 {
+            loge!("tasks: task process {} did not set up ({}, stub error {})", t.pid(), rc, setup_error);
+            destroy(handle);
+            return Err(if rc != 0 { rc } else { i64::from(setup_error) });
+        }
+        Ok(handle)
+    }
+
+    pub fn destroy(handle: u64) -> i64 {
+        let Some(t) = task_of(handle) else { return neg(libc::ESRCH) };
+        // One read of the pid for every use below (kill_task: never 0 or below).
+        let pid = t.pid();
+        if pid <= 0 {
+            loge!("tasks: destroy of handle {} with no process (pid {}): nothing killed", handle, pid);
+            return neg(libc::ESRCH);
+        }
+        {
+            let mut tb = tables();
+            t.killing.store(true, Relaxed);
+            tb.counts.ended += 1;
+        }
+        if !t.dead() {
+            send(SOCK.load(Relaxed), &Message { kind: M_KILL, pid, slot: 0, status: 0 });
+            // At once; the factory's report (the reader marks it dead) is what is waited for.
+            kill_task(pid, |p| {
+                // SAFETY: a signal to the task's process (p > 0).
+                unsafe { libc::kill(p, libc::SIGKILL) };
+            });
+            // By the clock: a sleep returns early whenever a signal arrives, and the vCPU threads get them all the time.
+            let began = Instant::now();
+            while !t.dead() && began.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            // A lasting line for a slow death (fix-widget-kill-loop): the vCPU waits here, and iOS's own exit
+            // watchdogs (WidgetKit's "Extension process termination watchdogged pid (N) after Ns" gives an extension
+            // 5 s) count it.
+            let waited_ms = began.elapsed().as_millis();
+            if waited_ms >= 250 {
+                logi!(
+                    "tasks: pid {} took {} ms to die (the kill to the factory's report; its vCPU waited)",
+                    t.pid(),
+                    waited_ms
+                );
+            }
+        }
+        let mut tb = tables();
+        if t.dead() {
+            task_release(&mut tb, t);
+        } else {
+            // Never seen so far. The slots stay taken until the factory reports the exit (reader_main).
+            loge!("tasks: pid {} did not die in 20 s: its slots are kept until it does", t.pid());
+            t.zombie.store(true, Relaxed);
+        }
+        0
+    }
+
+    /// The memfd's offset of RAM [phys, +size) (mem.rs: the file starts at fd_phys), None outside the RAM.
+    fn ram_offset(phys: u64, size: u64) -> Option<u64> {
+        let m = mem::state();
+        (phys >= m.phys && phys - m.phys <= m.size && size <= m.size - (phys - m.phys)).then(|| phys - m.fd_phys)
+    }
+
+    fn user_range(va: u64, size: u64) -> bool {
+        let base = BASE.load(Relaxed);
+        size != 0
+            && (va | size) & (u64::from(crate::hostcalls::info().host_page_size) - 1) == 0
+            && va < base
+            && size <= base - va
+    }
+
+    /// The deferred queue joins an op to the one before it where one host call does both (host-overhead,
+    /// 2026-11-15): on the phone the kernel's maps and unmaps were 331,008 and 414,758 per 30 s, each an mmap or
+    /// munmap of one page in the task (30-50 us there with the task's mmap_lock taken for writing), and many come in
+    /// runs: the pmap flushes a range one page at a time (madvise, the pageout's reference clearing), and a fault that
+    /// changes an entry is an unmap of the page and, at the return, the map of the same page again. XsOp::queue_join
+    /// (xnuhost-abi's stub.rs, xs_queue_join) is the rule, unit-tested in xnuhost-abi. qlock held. Returns the entry as it was
+    /// before when `op` went into it (for a take-back).
+    fn queue_join(t: &Task, q: &mut Queue, op: &XsOp) -> Option<XsOp> {
+        let n = t.npending.load(Relaxed) as usize;
+        let last = q.pending[..n].last_mut()?;
+        let before = *last;
+        last.queue_join(op).then_some(before)
+    }
+
+    pub fn map(handle: u64, va: u64, size: u64, prot: u32, phys: u64) -> i64 {
+        let Some(t) = task_of(handle) else { return neg(libc::ESRCH) };
+        let Some(offset) = ram_offset(phys, size).filter(|_| user_range(va, size)) else { return neg(libc::EINVAL) };
+        let op = XsOp { op: XS_OP_MAP, prot, va, size, offset, result: 0 };
+        let p = perf::current();
+        if MAP_DEFER.load(Relaxed) {
+            // A TLB fill: it must be in place before any thread of the task touches the page again through this
+            // entry, and before any later unmap or protect of the task; the queue gives both (npending). A fill that
+            // comes late only costs the toucher one more fault, which the kernel fills again.
+            let mut q = t.qlock();
+            let dead = t.dead();
+            let joined = !dead && queue_join(t, &mut q, &op).is_some();
+            let n = t.npending.load(Relaxed) as usize;
+            let queued = joined || (!dead && n < PENDING_MAX);
+            if queued && !joined {
+                q.pending[n] = op;
+                t.npending.store(n as u32 + 1, SeqCst); // read by releases without qlock
+            }
+            drop(q);
+            if queued {
+                p.count(Count::MapsDeferred, 1);
+                p.count(Count::OpsJoined, joined as u64);
+                return 0;
+            }
+            if dead {
+                return neg(libc::ESRCH);
+            }
+        }
+        p.count(Count::MapsOrdered, 1);
+        order(t, &[op])
+    }
+
+    pub fn unmap(handle: u64, va: u64, size: u64) -> i64 {
+        let Some(t) = task_of(handle) else { return neg(libc::ESRCH) };
+        if !user_range(va, size) {
+            return neg(libc::EINVAL);
+        }
+        let op = XsOp { op: XS_OP_UNMAP, va, size, ..ZERO_OP };
+        let p = perf::current();
+        if MAP_DEFER.load(Relaxed) {
+            // A TLB flush: once it returns, no thread of the task may use the old mapping. A task none of whose threads
+            // is released (running == 0) uses nothing until its next release, which carries out the queue first; an
+            // order given meanwhile takes the queue first too. So it waits in the queue, after the maps queued before
+            // it. Whoever takes it holds back the task's other releases until it is done (unmaps_out). A full queue:
+            // ordered, and the order takes the queue first.
+            let mut q = t.qlock();
+            let dead = t.dead();
+            let n = t.npending.load(Relaxed) as usize;
+            // Joined to the last entry, npending stays (it is not 0, so a release that counts itself after the load
+            // below sees the queue and takes it, under qlock, with this unmap in it).
+            let saved = if dead { None } else { queue_join(t, &mut q, &op) };
+            let mut joined = saved.is_some();
+            let mut queued = false;
+            if !dead && (joined || n < PENDING_MAX) {
+                if !joined {
+                    q.pending[n] = op;
+                }
+                q.nunmaps += 1;
+                // A joined entry already has a published nonzero `npending` (`n >= 1` under `qlock`); a release that
+                // observes it must acquire `qlock` before taking the modified entry. Only a new entry changes
+                // `npending`, while the `SeqCst` load of `running` still orders against a concurrent release
+                // (YMGPwcca/OneiOS 5b764230).
+                if !joined {
+                    t.npending.store(n as u32 + 1, SeqCst);
+                }
+                queued = t.running.load(SeqCst) == 0;
+                // A thread is counted: take the unmap back (a release that saw it waits for qlock to take the queue).
+                if !queued {
+                    q.nunmaps -= 1;
+                    if let Some(before) = saved {
+                        q.pending[n - 1] = before;
+                    } else {
+                        t.npending.store(n as u32, SeqCst);
+                    }
+                    joined = false;
+                }
+            }
+            drop(q);
+            if queued {
+                p.count(Count::UnmapsDeferred, 1);
+                p.count(Count::OpsJoined, joined as u64);
+                return 0;
+            }
+            if dead {
+                return neg(libc::ESRCH);
+            }
+        }
+        p.count(Count::UnmapsOrdered, 1);
+        order(t, &[op])
+    }
+
+    pub fn protect(handle: u64, va: u64, size: u64, prot: u32) -> i64 {
+        let Some(t) = task_of(handle) else { return neg(libc::ESRCH) };
+        if !user_range(va, size) {
+            return neg(libc::EINVAL);
+        }
+        order(t, &[XsOp { op: XS_OP_PROTECT, prot, va, size, ..ZERO_OP }])
+    }
+
+    /// The deferred maps and unmaps of a task, ordered now (before a read or write of its memory from outside), and the
+    /// unmaps a taker is carrying out waited for: a read through a mapping the kernel has flushed would see a page that
+    /// may be another's by now, where it must fault (EFAULT, and the kernel fills the page).
+    fn flush_pending(t: &Task) {
+        if t.npending.load(Relaxed) != 0 {
+            order(t, &[]);
+        } else if t.unmaps_out.load(Acquire) {
+            drop(t.lock());
+        }
+    }
+
+    fn vm_rw(handle: u64, va: u64, buffer: *mut libc::c_void, size: u64, write: bool) -> i64 {
+        let Some(t) = task_of(handle).filter(|t| !t.dead()) else { return neg(libc::ESRCH) };
+        flush_pending(t);
+        let local = libc::iovec { iov_base: buffer, iov_len: size as usize };
+        let remote = libc::iovec { iov_base: va as usize as *mut libc::c_void, iov_len: size as usize };
+        // SAFETY: the kernel's buffer of `size` bytes; the remote side is checked by the kernel (EFAULT).
+        let n = unsafe {
+            if write {
+                libc::process_vm_writev(t.pid(), &local, 1, &remote, 1, 0)
+            } else {
+                libc::process_vm_readv(t.pid(), &local, 1, &remote, 1, 0)
+            }
+        };
+        if n < 0 {
+            neg(errno())
+        } else {
+            n as i64
+        }
+    }
+
+    pub fn read(handle: u64, va: u64, buffer: *mut libc::c_void, size: u64) -> i64 {
+        vm_rw(handle, va, buffer, size, false)
+    }
+
+    pub fn write(handle: u64, va: u64, buffer: *const libc::c_void, size: u64) -> i64 {
+        vm_rw(handle, va, buffer as *mut libc::c_void, size, true)
+    }
+
+    // ---- threads -----------------------------------------------------------------------------------------------------
+    fn area_free(tb: &mut Tables, ti: usize, area: usize) {
+        tb.areas[ti][area / 8] &= !(1 << (area % 8));
+    }
+
+    pub fn thread_create(handle: u64) -> Result<u64, i64> {
+        let Some(t) = task_of(handle) else { return Err(neg(libc::ESRCH)) };
+        let ti = t.index();
+        let mut tb = tables();
+        let area = (0..XS_MAX_THREADS as usize).find(|&i| tb.areas[ti][i / 8] & (1 << (i % 8)) == 0);
+        let slot = area.and_then(|_| slot_alloc(&mut tb));
+        let (Some(area), Some(slot)) = (area, slot) else { return Err(neg(libc::EAGAIN)) };
+        tb.areas[ti][area / 8] |= 1 << (area % 8);
+        let th = &THREADS[slot as usize];
+        th.task.store(ti as u32, Relaxed);
+        th.area.store(area as u32, Relaxed);
+        th.placed.store(0, Relaxed);
+        th.epoch.store(0, Relaxed);
+        th.uclamp.store(0, Relaxed);
+        th.released_at.store(0, Relaxed);
+        th.used.store(true, Release);
+        drop(tb);
+
+        let tp = trap_page(slot);
+        let op = XsOp { op: XS_OP_CLONE, va: area as u64, offset: u64::from(slot) * XS_SLOT_SIZE, ..ZERO_OP };
+        let mut rc = order(t, &[op]);
+        if rc == 0 {
+            // SAFETY: a field address of the mapped trap page.
+            rc = wait_word(t, unsafe { addr_of_mut!((*tp).to_host) }, 10); // its first stop (XH_TRAP_BOOT)
+                                                                           // The clone was answered and the new thread never reported: say what the host knows about it.
+            if rc != 0 {
+                // SAFETY: a probe of the process (signal 0).
+                let there = unsafe { libc::kill(t.pid(), 0) } == 0;
+                loge!(
+                    "tasks: pid {}: the thread made in area {} did not reach its first stop ({}): tid {}, the process is {}",
+                    t.pid(),
                     area,
                     if rc == neg(libc::ESRCH) { "the task died" } else { "10 s" },
                     word!(tp, tid).load(Acquire),
