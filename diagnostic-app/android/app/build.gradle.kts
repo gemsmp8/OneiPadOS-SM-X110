@@ -6,6 +6,15 @@ plugins {
 android {
     namespace = "org.oneipados.diagnostics"
     compileSdk = 35
+    // Keep javac and Kotlin on the same bytecode target. AGP otherwise defaults
+    // Java to 1.8 while Kotlin 2.x defaults to the Gradle JDK (17).
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
     defaultConfig {
         applicationId = "org.oneipados.diagnostics"
         minSdk = 29
