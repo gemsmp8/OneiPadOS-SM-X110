@@ -8,16 +8,24 @@ use std::sync::{Mutex, OnceLock};
 
 const MARKER_BASE: u16 = 0x8000;
 const MARKER_COUNT: usize = 0x8000;
-struct MarkerRegistry { instructions: Vec<u32>, slots: HashMap<u32, u16> }
+struct MarkerRegistry {
+    instructions: Vec<u32>,
+    slots: HashMap<u32, u16>,
+}
 static PAC_MARKERS: OnceLock<Mutex<MarkerRegistry>> = OnceLock::new();
 
 /// Reserves an emulation marker for an original guest instruction. Marker UDFs trap
 /// even on processors where PAC hint encodings silently act as NOPs.
 pub fn rewrite_marker(instruction: u32) -> Option<u32> {
-    let registry = PAC_MARKERS.get_or_init(|| Mutex::new(MarkerRegistry { instructions: Vec::new(), slots: HashMap::new() }));
+    let registry =
+        PAC_MARKERS.get_or_init(|| Mutex::new(MarkerRegistry { instructions: Vec::new(), slots: HashMap::new() }));
     let mut registry = registry.lock().ok()?;
-    if let Some(slot) = registry.slots.get(&instruction) { return Some(u32::from(*slot)); }
-    if registry.instructions.len() >= MARKER_COUNT { return None; }
+    if let Some(slot) = registry.slots.get(&instruction) {
+        return Some(u32::from(*slot));
+    }
+    if registry.instructions.len() >= MARKER_COUNT {
+        return None;
+    }
     let marker = u32::from(MARKER_BASE) + registry.instructions.len() as u32;
     let slot = marker as u16;
     registry.instructions.push(instruction);
@@ -29,7 +37,9 @@ pub fn rewrite_marker(instruction: u32) -> Option<u32> {
 /// remain guest exceptions.
 pub fn original_for_marker(marker: u32) -> Option<u32> {
     let slot = marker.checked_sub(u32::from(MARKER_BASE))?;
-    if slot >= MARKER_COUNT as u32 { return None; }
+    if slot >= MARKER_COUNT as u32 {
+        return None;
+    }
     PAC_MARKERS.get()?.lock().ok()?.instructions.get(slot as usize).copied()
 }
 
@@ -42,8 +52,10 @@ pub fn is_marker(marker: u32) -> bool {
 /// Rewrites only recognized PAC operations. Ordinary A64 words are left untouched.
 pub fn translate_instruction(word: u32) -> Option<u32> {
     let masked = word & 0xffff_fc00;
-    let generic_pac = matches!(masked, 0xdac1_0000 | 0xdac1_0400 | 0xdac1_0800 | 0xdac1_0c00
-        | 0xdac1_1000 | 0xdac1_1400 | 0xdac1_1800 | 0xdac1_1c00);
+    let generic_pac = matches!(
+        masked,
+        0xdac1_0000 | 0xdac1_0400 | 0xdac1_0800 | 0xdac1_0c00 | 0xdac1_1000 | 0xdac1_1400 | 0xdac1_1800 | 0xdac1_1c00
+    );
     let auth_branch = matches!(masked, 0xd71f_0800 | 0xd71f_0c00 | 0xd73f_0800 | 0xd73f_0c00);
     (decode_hint(word).is_some() || generic_pac || auth_branch).then(|| rewrite_marker(word)).flatten()
 }
@@ -60,15 +72,26 @@ pub fn software_keys() -> Option<Keys> {
             // SAFETY: the buffer is writable for the remaining length.
             let n = unsafe { libc::getrandom(bytes[at..].as_mut_ptr().cast(), bytes.len() - at, 0) };
             if n < 0 {
-                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted { continue; }
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
                 return None;
             }
-            if n == 0 { return None; }
+            if n == 0 {
+                return None;
+            }
             at += n as usize;
         }
         let mut words = [0u64; 8];
-        for (i, chunk) in bytes.chunks_exact(8).enumerate() { words[i] = u64::from_ne_bytes(chunk.try_into().ok()?); }
-        Some(Keys { ia: [words[0], words[1]], ib: [words[2], words[3]], da: [words[4], words[5]], db: [words[6], words[7]] })
+        for (i, chunk) in bytes.chunks_exact(8).enumerate() {
+            words[i] = u64::from_ne_bytes(chunk.try_into().ok()?);
+        }
+        Some(Keys {
+            ia: [words[0], words[1]],
+            ib: [words[2], words[3]],
+            da: [words[4], words[5]],
+            db: [words[6], words[7]],
+        })
     })
 }
 
@@ -79,14 +102,28 @@ pub fn emulate(word: u32, x: &mut [u64; 31], sp: u64, pc: u64, keys: Keys, va_bi
     let rd = (word & 31) as usize;
     if let Some(hint) = decode_hint(word) {
         return match hint {
-            Hint::Paciasp => { x[30] = sign(x[30], sp, Key::Ia, keys, va_bits)?; Ok(None) },
-            Hint::Pacibsp => { x[30] = sign(x[30], sp, Key::Ib, keys, va_bits)?; Ok(None) },
-            Hint::Autiasp => { x[30] = authenticate(x[30], sp, Key::Ia, keys, va_bits)?; Ok(None) },
-            Hint::Autibsp => { x[30] = authenticate(x[30], sp, Key::Ib, keys, va_bits)?; Ok(None) },
+            Hint::Paciasp => {
+                x[30] = sign(x[30], sp, Key::Ia, keys, va_bits)?;
+                Ok(None)
+            }
+            Hint::Pacibsp => {
+                x[30] = sign(x[30], sp, Key::Ib, keys, va_bits)?;
+                Ok(None)
+            }
+            Hint::Autiasp => {
+                x[30] = authenticate(x[30], sp, Key::Ia, keys, va_bits)?;
+                Ok(None)
+            }
+            Hint::Autibsp => {
+                x[30] = authenticate(x[30], sp, Key::Ib, keys, va_bits)?;
+                Ok(None)
+            }
             Hint::Retaa => Ok(Some(authenticate(x[30], sp, Key::Ia, keys, va_bits)?)),
             Hint::Retab => Ok(Some(authenticate(x[30], sp, Key::Ib, keys, va_bits)?)),
             Hint::Xpaci { rd } | Hint::Xpacd { rd } => {
-                if rd != 31 { x[rd as usize] = strip(x[rd as usize], va_bits)?; }
+                if rd != 31 {
+                    x[rd as usize] = strip(x[rd as usize], va_bits)?;
+                }
                 Ok(None)
             }
         };
@@ -102,8 +139,16 @@ pub fn emulate(word: u32, x: &mut [u64; 31], sp: u64, pc: u64, keys: Keys, va_bi
         let target_reg = ((word >> 5) & 31) as usize;
         let modifier_reg = (word & 31) as usize;
         let modifier = if modifier_reg == 31 { sp } else { x[modifier_reg] };
-        let target = authenticate(if target_reg == 31 { 0 } else { x[target_reg] }, modifier, key, keys, va_bits)?;
-        if link { x[30] = pc.wrapping_add(4); }
+        let target = authenticate(
+            if target_reg == 31 { 0 } else { x[target_reg] },
+            modifier,
+            key,
+            keys,
+            va_bits,
+        )?;
+        if link {
+            x[30] = pc.wrapping_add(4);
+        }
         return Ok(Some(target));
     }
     let opcode = word & 0xffff_fc00;
@@ -116,9 +161,14 @@ pub fn emulate(word: u32, x: &mut [u64; 31], sp: u64, pc: u64, keys: Keys, va_bi
         _ => return Err(Error::AuthenticationFailed),
     };
     let modifier = if rn == 31 { sp } else { x[rn] };
-    if rd == 31 { return Ok(None); } // XZR destination: the computed result is discarded.
-    if opcode & 0x1000 == 0 { x[rd] = sign(x[rd], modifier, key, keys, va_bits)?; }
-    else { x[rd] = authenticate(x[rd], modifier, key, keys, va_bits)?; }
+    if rd == 31 {
+        return Ok(None);
+    } // XZR destination: the computed result is discarded.
+    if opcode & 0x1000 == 0 {
+        x[rd] = sign(x[rd], modifier, key, keys, va_bits)?;
+    } else {
+        x[rd] = authenticate(x[rd], modifier, key, keys, va_bits)?;
+    }
     Ok(None)
 }
 

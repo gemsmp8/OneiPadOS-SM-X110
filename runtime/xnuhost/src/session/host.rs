@@ -129,7 +129,10 @@ pub fn host_facts() {
             }
         });
         let info = hostcalls::info();
-        logi!("host: software PAC keys={} (kernel CSPRNG, initialized before task factory fork)", if software_pac_keys { "ready" } else { "not available" });
+        logi!(
+            "host: software PAC keys={} (kernel CSPRNG, initialized before task factory fork)",
+            if software_pac_keys { "ready" } else { "not available" }
+        );
         let pac = if !paca {
             "no"
         } else if info.features & XH_FEATURE_PAC != 0 {

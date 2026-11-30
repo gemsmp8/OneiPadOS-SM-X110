@@ -216,12 +216,15 @@ mod calls {
             return 0;
         }
         // SAFETY: the kernel passes `size` bytes of user text it owns, 4-aligned (checked).
-        let changed = xh_core::insn::text_fixup(unsafe { std::slice::from_raw_parts_mut(text as *mut u32, (size / 4) as usize) });
+        let changed =
+            xh_core::insn::text_fixup(unsafe { std::slice::from_raw_parts_mut(text as *mut u32, (size / 4) as usize) });
         #[cfg(target_arch = "aarch64")]
         if changed != 0 {
             // SAFETY: the hostcall's range is the writable text range just rewritten above; clear its instruction
             // cache before the task factory can protect it executable. PAC hint encodings otherwise execute as NOPs.
-            unsafe { __clear_cache(text.cast(), text.cast::<u8>().add(size as usize)); }
+            unsafe {
+                __clear_cache(text.cast(), text.cast::<u8>().add(size as usize));
+            }
         }
         changed
     }
