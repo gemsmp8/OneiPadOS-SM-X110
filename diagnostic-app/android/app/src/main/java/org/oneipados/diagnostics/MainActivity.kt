@@ -43,7 +43,7 @@ class MainActivity : Activity() {
         actions2.addView(button("Check root") { checkRoot() }, weighted())
         root.addView(actions2)
         root.addView(TextView(this).apply {
-            text = "Vulkan triangle renders offscreen and verifies readback. The panel test draws a moving triangle and bitmap texture using Android's accelerated Surface Canvas; its FPS is a host-presentation measurement, not iPadOS or Vulkan FPS. Root check may show a prompt from your root manager."
+            text = "Vulkan tests render an offscreen triangle and sample a checker texture in a fragment shader, then verify pixel readback. The panel test draws a moving triangle and bitmap texture using Android's accelerated Surface Canvas; its FPS is a host-presentation measurement, not iPadOS or Vulkan FPS. Root check may show a prompt from your root manager."
             textSize = 13f
         })
         surface = BenchmarkSurface(this)

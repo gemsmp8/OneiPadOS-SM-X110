@@ -9,10 +9,16 @@ add_custom_command(OUTPUT "${GENERATED_DIR}/triangle_vert.h"
 add_custom_command(OUTPUT "${GENERATED_DIR}/triangle_frag.h"
   COMMAND "${GLSLANG_VALIDATOR}" -V --vn triangle_frag_spv -o "${GENERATED_DIR}/triangle_frag.h" "${CMAKE_CURRENT_SOURCE_DIR}/triangle.frag"
   DEPENDS triangle.frag VERBATIM)
+add_custom_command(OUTPUT "${GENERATED_DIR}/texture_vert.h"
+  COMMAND "${GLSLANG_VALIDATOR}" -V --vn texture_vert_spv -o "${GENERATED_DIR}/texture_vert.h" "${CMAKE_CURRENT_SOURCE_DIR}/texture.vert"
+  DEPENDS texture.vert VERBATIM)
+add_custom_command(OUTPUT "${GENERATED_DIR}/texture_frag.h"
+  COMMAND "${GLSLANG_VALIDATOR}" -V --vn texture_frag_spv -o "${GENERATED_DIR}/texture_frag.h" "${CMAKE_CURRENT_SOURCE_DIR}/texture.frag"
+  DEPENDS texture.frag VERBATIM)
 if(NOT GLSLANG_VALIDATOR)
   message(FATAL_ERROR "glslangValidator is required to compile the Vulkan diagnostic shaders. Install glslang-tools.")
 endif()
-add_custom_target(oneios_shaders DEPENDS "${GENERATED_DIR}/triangle_vert.h" "${GENERATED_DIR}/triangle_frag.h")
+add_custom_target(oneios_shaders DEPENDS "${GENERATED_DIR}/triangle_vert.h" "${GENERATED_DIR}/triangle_frag.h" "${GENERATED_DIR}/texture_vert.h" "${GENERATED_DIR}/texture_frag.h")
 add_library(oneios_diag SHARED diagnostics.cpp)
 add_dependencies(oneios_diag oneios_shaders)
 target_include_directories(oneios_diag PRIVATE "${GENERATED_DIR}")

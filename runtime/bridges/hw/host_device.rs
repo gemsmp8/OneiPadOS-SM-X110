@@ -290,7 +290,7 @@ static TABLE: [HostDevice; 9] = [
         devices: &["gta9wifi"],
         socs: &["MT8781V/NA", "MT8781"],
         platforms: NONE,
-        config: &["gpu=2d", "panel-fallback=1340x800@60", "scale=2"],
+        config: &["gpu=2d", "panel-fallback=1340x800@60"],
         env: NONE,
         takeover: false,
     },

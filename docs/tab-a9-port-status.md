@@ -11,7 +11,8 @@ Updated 2026-11-29. Development branch: `port/mt6789-sm-x110`, based on upstream
   - SELinux context/enforcement, `su -c id` on explicit tap, accessible Mali/DRM/dma-heap/udmabuf/KGSL node checks,
     RAM/cgroup/swap/memory-pressure report and `AHardwareBuffer` allocation/CPU-lock test.
   - Vulkan device/extension reporting, external memory and sync-fd capability checks, plus an offscreen Vulkan triangle
-    render pass with host-visible pixel readback.
+    and checker-texture sampling test with host-visible pixel readback. These graphics checks are implemented in source
+    but have not been compiled or run on a device.
   - Hardware Canvas bitmap-texture and moving-triangle Surface presentation measurement, with measured frame count/FPS.
 - GitHub Actions workflow has a license-free host-test path on pushes and a manual Android/NDK build path for the
   arm64-v8a APK and Android arm64 runtime in the existing 2D mode. The Android SDK terms must be explicitly accepted
@@ -21,7 +22,10 @@ Updated 2026-11-29. Development branch: `port/mt6789-sm-x110`, based on upstream
 ## Verified
 
 - Shell parser: `sh -n tools/probe/tab-a9-probe.sh` passed.
-- `git diff --check` passed for the source changes.
+- `git diff --check` passed for the current source changes.
+- Remote host tests in workflow run `46301592636`: Rust lint, port verification (23 checks), and network script passed.
+  The workspace test failed on a new host-table assertion because Tab A9's `scale=2` cannot be merged independently
+  without a guest width/height. Removed that unsupported host default; this correction and texture test are not yet built.
 - PanVK repository inspected at `e62405dbe3c9bea626a4afe534746180cea06586`. Its README lists Mali-G57 Helio G99 devices,
   but the repository checkout contains release documentation rather than source code. It is a Winlator/custom-driver
   Vulkan ICD with a kbase interface and explicitly non-conformant Vulkan behavior; that does not itself connect
@@ -29,20 +33,21 @@ Updated 2026-11-29. Development branch: `port/mt6789-sm-x110`, based on upstream
 
 ## Not yet verified
 
-- Rust/Cargo host tests and ARM64 runtime build: no Rust toolchain is installed in this workspace.
+- Rust/Cargo host tests and ARM64 runtime build: no Rust toolchain is installed in this workspace. The remote host test
+  above exercised the current tree before the latest scale correction.
 - APK/CMake and ARM64 runtime builds: no Android SDK, NDK, Gradle, CMake or `glslangValidator` is installed here.
-  The first remote workflow run failed during Android SDK setup because setup-android tried to install the removed
-  `tools` package. That action also auto-accepted Android SDK licenses. The workflow has been changed so future Android
-  builds run only on manual dispatch with explicit license acknowledgement. The corrected workflow is pending push.
+  The initial run `46300911380` failed before compilation because setup-android selected the removed `tools` package;
+  its action also auto-accepted SDK terms. The workflow now gates Android jobs behind an explicit manual-dispatch
+  checkbox. APK/runtime artifacts are not available until that build is dispatched with the license acceptance.
 - All on-device results, including PAC behavior, root, SELinux, Mali Vulkan enumeration, AHardwareBuffer import,
   executable mappings, frame rate, boot and memory pressure.
 - Hosted-XNU execution on MT8781, iPad mini IPSW/prelink/identity/display/HID bring-up, and Mali graphics transport.
 
 ## Current blockers and next actions
 
-1. Push the license-gated workflow correction and run the host-only tests. After the user explicitly accepts Google's
-   Android SDK terms, dispatch the Android/NDK build to generate the APK and runtime artifacts.
-2. Install the APK and return the exported report before selecting the host runtime's ARM64/PAC/mapping path.
+1. Push the `scale` correction and Vulkan texture test; inspect the new host-only workflow run.
+2. The user can dispatch the Android/NDK workflow after explicitly accepting Google's Android SDK license terms; this
+   generates the APK and runtime artifacts. Install the APK and return the exported report before selecting runtime paths.
 3. Build a separate iPad mini profile only after selecting a supported iPadOS build and auditing its kernelcache,
    shared cache, device tree, guest product identity, display and HID dependencies.
 4. Design the Mali backend against the actual Android Vulkan implementation and buffer/synchronization diagnostics.
@@ -51,5 +56,6 @@ Updated 2026-11-29. Development branch: `port/mt6789-sm-x110`, based on upstream
 ## Repository commits
 
 - Local source commit: `fe15eb1b3714e3a119e7fc41af22996fbf0e065e`.
-- Published branch commit: `07844f6227b3245d4dd50e036b15bd5f796a05b3` (same source tree; GitHub API commit metadata differs).
-- Workflow run `46300911380`: both jobs failed in Android SDK setup before compilation; no APK/runtime artifacts produced.
+- Published branch prior to these local changes: `e07d3f504b998079ac3d9b4df3756538192a2825`; the current uncommitted changes are not yet published.
+- Workflow run `46300911380`: Android jobs failed in SDK setup before compilation; no APK/runtime artifacts produced.
+- Workflow run `46301592636`: host test suite failed only at the new Tab A9 scale assertion; lint, host-row verification and network script passed.
