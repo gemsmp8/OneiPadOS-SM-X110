@@ -140,27 +140,3 @@ jobs:
           name: oneipados-sm-x110-hosted-runtime-arm64
           path: out/tab-a9-runtime/
           if-no-files-found: error
-
-      - name: Package guest instruction fixture image
-        shell: bash
-        run: |
-          set -euxo pipefail
-          mkdir -p out/tab-a9-runtime/testimage
-          cargo run --verbose --locked --manifest-path runtime/Cargo.toml -p xnuloader --bin mkkernel -- \
-            out/tab-a9-runtime/testkernel.elf \
-            out/tab-a9-runtime/testimage/kernel.kc \
-            out/tab-a9-runtime/testimage/os.img
-          test -s out/tab-a9-runtime/testimage/kernel.kc
-          test -s out/tab-a9-runtime/testimage/os.img
-      - name: Preserve guest fixture build log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: oneipados-sm-x110-testkernel-build-log
-          path: ${{ runner.temp }}/testkernel-build.log
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        with:
-          name: oneipados-sm-x110-hosted-runtime-arm64
-          path: out/tab-a9-runtime/
-          if-no-files-found: error
