@@ -251,11 +251,26 @@ pub fn selftest(config: &Config) -> i32 {
         false
     } else if xh_core::pac::software_keys().is_some() {
         const TRANSLATED_SUBSET: &[u32] = &[
-            0xdac1_0000, 0xdac1_0400, 0xdac1_0800, 0xdac1_0c00,
-            0xdac1_1000, 0xdac1_1400, 0xdac1_1800, 0xdac1_1c00,
-            0xd503_233f, 0xd503_237f, 0xd503_23bf, 0xd503_23ff,
-            0xd71f_0800, 0xd71f_0c00, 0xd73f_0800, 0xd73f_0c00,
-            0xd65f_0bff, 0xd65f_0fff, 0xdac1_43e0, 0xdac1_47e0,
+            0xdac1_0000,
+            0xdac1_0400,
+            0xdac1_0800,
+            0xdac1_0c00,
+            0xdac1_1000,
+            0xdac1_1400,
+            0xdac1_1800,
+            0xdac1_1c00,
+            0xd503_233f,
+            0xd503_237f,
+            0xd503_23bf,
+            0xd503_23ff,
+            0xd71f_0800,
+            0xd71f_0c00,
+            0xd73f_0800,
+            0xd73f_0c00,
+            0xd65f_0bff,
+            0xd65f_0fff,
+            0xdac1_43e0,
+            0xdac1_47e0,
         ];
         TRANSLATED_SUBSET.iter().all(|word| xh_core::pac::translate_instruction(*word).is_some())
             && xh_core::pac::translate_instruction(0xd503_201f).is_none()
