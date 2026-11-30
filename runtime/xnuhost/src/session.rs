@@ -746,7 +746,7 @@ pub fn main() -> i32 {
 
     // Order matters: the RAM memfd and the task factory come first, while this process is still single-threaded and
     // has nothing of the guest mapped.
-    mem::map_limit();
+    let _map_limit_guard = mem::map_limit();
     if mem::create(config.ram_bytes).is_err() {
         return EXIT_SETUP;
     }

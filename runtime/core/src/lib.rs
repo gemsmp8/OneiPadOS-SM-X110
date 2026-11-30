@@ -28,6 +28,7 @@ pub mod ioctl;
 pub mod log;
 pub mod mmio;
 pub mod parse;
+pub mod pac;
 pub mod pixels;
 pub mod regs;
 pub mod sys;

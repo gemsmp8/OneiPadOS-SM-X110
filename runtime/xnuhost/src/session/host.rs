@@ -247,7 +247,7 @@ pub fn selftest(config: &Config) -> i32 {
         page_compatible
     );
     logi!(
-        "selftest: pointer authentication={} (software arm64e translator: unavailable)",
+        "selftest: pointer authentication={} (software PAC reference model present; instruction translator unavailable)",
         if pac_available { "native shared keys" } else { "BLOCKED: host has no PACA; arm64e guest must not start" }
     );
     logi!("selftest: user address space={} bits (requires at least 39)", info.user_va_bits);
@@ -301,7 +301,7 @@ pub fn selftest(config: &Config) -> i32 {
         Err(e) => xh_core::sys::error_text(e),
     };
     logi!("selftest: shared guest-memory backing mmap: {}", error);
-    mem::map_limit();
+    let _map_limit_guard = mem::map_limit();
     ok = ok && mapped.is_ok();
     match mem::create(64 << 20) {
         Ok(()) => {

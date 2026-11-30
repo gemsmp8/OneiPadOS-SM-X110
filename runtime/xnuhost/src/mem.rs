@@ -373,25 +373,49 @@ pub fn kernel_unmap(va: u64, size: u64) -> i64 {
 
 /// The kernel's heap and every task's map are page-granular mappings of one memfd: far more areas than Linux's
 /// default limit of 65530 per process. Root may raise it.
-pub fn map_limit() {
-    const PATH: &str = "/proc/sys/vm/max_map_count";
-    const WANT: i64 = 1_048_576;
-    let have = std::fs::read_to_string(PATH).ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0);
-    if have < WANT && std::fs::write(PATH, format!("{WANT}\n")).is_ok() {
-        logi!("memory: vm.max_map_count raised from {} to {}", have, WANT);
-        return;
-    }
-    if have < WANT {
-        loge!(
-            "memory: vm.max_map_count is {} and could not be raised to {} (not root?): the kernel's mappings may run out",
-            have,
-            WANT
-        );
-    } else {
-        logi!("memory: vm.max_map_count is {}", have);
+/// Scoped vm.max_map_count increase. The kernel setting is system-wide, so restore it when xnuhost exits.
+pub struct MapLimitGuard {
+    restore_to: Option<i64>,
+}
+
+impl Drop for MapLimitGuard {
+    fn drop(&mut self) {
+        let Some(previous) = self.restore_to else { return };
+        const PATH: &str = "/proc/sys/vm/max_map_count";
+        // Do not overwrite a later administrator change while the runtime was active.
+        let current = std::fs::read_to_string(PATH).ok().and_then(|s| s.trim().parse::<i64>().ok());
+        if current == Some(1_048_576) {
+            if let Err(e) = std::fs::write(PATH, format!("{previous}\n")) {
+                loge!("memory: could not restore vm.max_map_count to {}: {}", previous, e);
+            } else {
+                logi!("memory: vm.max_map_count restored to {}", previous);
+            }
+        }
     }
 }
 
+/// Temporarily raises the global mapping limit when permission permits; the returned guard restores it on drop.
+pub fn map_limit() -> MapLimitGuard {
+    const PATH: &str = "/proc/sys/vm/max_map_count";
+    const WANT: i64 = 1_048_576;
+    let have = std::fs::read_to_string(PATH).ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0);
+    let restore_to = if have < WANT && std::fs::write(PATH, format!("{WANT}\n")).is_ok() {
+        logi!("memory: vm.max_map_count temporarily raised from {} to {}", have, WANT);
+        Some(have)
+    } else {
+        if have < WANT {
+            loge!(
+                "memory: vm.max_map_count is {} and could not be raised to {} (not root?): the kernel's mappings may run out",
+                have,
+                WANT
+            );
+        } else {
+            logi!("memory: vm.max_map_count is {}", have);
+        }
+        None
+    };
+    MapLimitGuard { restore_to }
+}
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
