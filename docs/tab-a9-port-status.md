@@ -63,19 +63,18 @@ Vulkan results, so GPU enumeration/rendering must be rerun with the updated APK.
 
 ## Not yet verified
 
-- Rust/Cargo host tests and ARM64 runtime build: no Rust toolchain is installed in this workspace. The remote host test
-  above exercised the current tree before the latest host-table fixture correction.
-- APK/CMake and ARM64 runtime builds: no Android SDK, NDK, Gradle, CMake or `glslangValidator` is installed here.
-  The initial run `46300911380` failed before compilation because setup-android selected the removed `tools` package;
-  its action also auto-accepted SDK terms. The workflow now gates Android jobs behind an explicit manual-dispatch
-  checkbox. APK/runtime artifacts are not available until that build is dispatched with the license acceptance.
-- New executable ARM64, corrected signal, app-UID versus KernelSU runtime tests, Vulkan tests, and frame benchmark are
-  unbuilt/unverified until the next CI artifact is installed and run. The user-provided report is actual device evidence
-  only for the previous APK's results listed above.
-- Workflow run `46408742455` (11) successfully provisioned SDK/NDK and Rust, then its host test found an `E0282`
-  annotation error for the non-AArch64 self-test branch and a `cargo fmt --check` diff. Both are fixed in the follow-up
-  source change. Review also corrected the texture upload barrier's source stage from HOST to TRANSFER before the
-  next APK build. The APK and runtime jobs from run 11 are still in progress and target the earlier source commit.
+- Workflow run `46409237804` (13): host tests and diagnostic APK passed. APK artifact ID `15373698102`, SHA-256
+  `44cf383ea0d655014cfb99d558a3fbc5fa32705f8f64831fc039a012d0538d3b`; expires 2027-02-28.
+- The same run's ARM64 runtime job found that the AArch64 `page_size()` value is `u64` while Android `mmap`,
+  `mprotect` and `munmap` require `usize`. The native probe now uses a checked conversion; this follow-up needs CI.
+- Corrected ARM64 return/signal probes, the app-UID and KernelSU self-test route, Vulkan triangle/texture/offscreen
+  benchmark and Android Surface benchmark are compiled into the APK but not yet rerun on the tablet. The attached
+  report remains the only device test evidence.
+- The earlier run `46408742455` (11) was cancelled by the follow-up source push before artifact upload. Its Rust
+  fallback type annotation and formatting errors were fixed in run 13; that run then reached the separate Android
+  `usize` type mismatch described above.
+- No software PAC translation is implemented. PACA is absent, so the current arm64e guest requirement remains a hard
+  blocker; authenticated instructions are not removed or NOPed.
 - PACA is absent. The current arm64e guest requirement remains a hard blocker; blindly removing PAC checks or replacing
   authenticated control-flow instructions with NOPs is unsafe. Native non-PAC ARM64 probes do not solve this.
 - No Mali Vulkan physical-device/render/readback result is present yet, despite `/dev/mali0` and AHardwareBuffer working.
@@ -95,8 +94,9 @@ Vulkan results, so GPU enumeration/rendering must be rerun with the updated APK.
 
 ## Repository commits
 
-- Local source commit: `fe15eb1b3714e3a119e7fc41af22996fbf0e065e`.
-- Published branch prior to these local changes: `e07d3f504b998079ac3d9b4df3756538192a2825`; the current uncommitted changes are not yet published.
+- Published implementation commits: `7dfe3f6a54888628107b9c95aeb7c1ece48a3b9b` and
+  `5c9dcaa1f1c649b5af98943aea02d8f3a569539e`, branch `port/mt6789-sm-x110`.
+- Current checked conversion fix is local and awaiting commit/CI.
 - Workflow run `46300911380`: Android jobs failed in SDK setup before compilation; no APK/runtime artifacts produced.
 - Workflow run `46301592636`: host config test failed at the Tab A9 scale assertion; other checks passed.
 - Workflow run `46380501340`: workspace tests reached the host-table fixture and failed because it still expected `scale=2`; lint, 23 host checks and network script passed.

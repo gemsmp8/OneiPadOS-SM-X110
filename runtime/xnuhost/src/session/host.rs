@@ -161,7 +161,9 @@ pub fn host_facts() {
 #[cfg(target_arch = "aarch64")]
 fn native_wx_probe() -> Result<(u64, usize), String> {
     use std::arch::asm;
-    let page = xh_core::sys::page_size().max(4096);
+    let page = usize::try_from(xh_core::sys::page_size())
+        .map_err(|_| "host page size does not fit usize".to_owned())?
+        .max(4096);
     // ADD X0,X0,#1; RET. Input x0=41 must return x0=42.
     let words = [0x9100_0400u32, 0xd65f_03c0u32];
     // SAFETY: anonymous private mapping, populated below before it is made executable.
