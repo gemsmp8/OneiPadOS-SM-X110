@@ -107,14 +107,13 @@ impl Flow {
         target: u64,
         modifier: u64,
         link: bool,
-        next_pc: u64,
         key: Key,
         keys: Keys,
         b: u8,
     ) -> Result<(), Error> {
         let target = authenticate(target, modifier, key, keys, b)?;
         if link {
-            self.x30 = next_pc
+            self.x30 = self.pc.wrapping_add(4)
         }
         self.pc = target;
         Ok(())
@@ -239,8 +238,8 @@ mod tests {
         let p = 0x000012345678a000;
         let m = 0x1234;
         let s = sign(p, m, Key::Ib, K, 48).unwrap();
-        let mut f = Flow { x30: 0, pc: 0 };
-        f.auth_branch(s, m, true, 0x4004, Key::Ib, K, 48).unwrap();
+        let mut f = Flow { x30: 0, pc: 0x4000 };
+        f.auth_branch(s, m, true, Key::Ib, K, 48).unwrap();
         assert_eq!((f.pc, f.x30), (p, 0x4004));
     }
     #[test]
