@@ -10,8 +10,34 @@ use std::sync::Mutex;
 use xnuhost_abi::XhInfo;
 
 #[cfg(target_arch = "aarch64")]
-unsafe extern "C" {
-    fn __clear_cache(begin: *mut u8, end: *mut u8);
+/// Synchronizes modified instruction bytes with the AArch64 instruction cache.
+///
+/// # Safety
+/// `begin..end` must name a mapped range whose contents were just written.
+unsafe fn clear_instruction_cache(begin: *mut u8, end: *mut u8) {
+    use std::arch::asm;
+
+    let ctr: usize;
+    // SAFETY: CTR_EL0 is readable at EL0 on AArch64 and reports the D/I cache line sizes.
+    unsafe { asm!("mrs {ctr}, ctr_el0", ctr = out(reg) ctr, options(nomem, nostack, preserves_flags)) };
+    let d_line = 4usize << ((ctr >> 16) & 0xf);
+    let i_line = 4usize << (ctr & 0xf);
+    let mut p = (begin as usize) & !(d_line - 1);
+    while p < end as usize {
+        // SAFETY: each address lies in the mapped text range rounded to the cache line that contains it.
+        unsafe { asm!("dc cvau, {address}", address = in(reg) p, options(nostack, preserves_flags)) };
+        p = p.saturating_add(d_line);
+    }
+    // SAFETY: required ordering between cleaning data cache and invalidating instruction cache.
+    unsafe { asm!("dsb ish", options(nostack, preserves_flags)) };
+    p = (begin as usize) & !(i_line - 1);
+    while p < end as usize {
+        // SAFETY: each address lies in the mapped text range rounded to the cache line that contains it.
+        unsafe { asm!("ic ivau, {address}", address = in(reg) p, options(nostack, preserves_flags)) };
+        p = p.saturating_add(i_line);
+    }
+    // SAFETY: make the invalidations visible before execution resumes.
+    unsafe { asm!("dsb ish; isb", options(nostack, preserves_flags)) };
 }
 
 /// `g_info`: written by main before the vCPUs start, then only read (the kernel holds a pointer to it).
@@ -59,7 +85,7 @@ pub use calls::*;
 #[cfg(all(xh_machine, not(test)))]
 mod calls {
     #[cfg(target_arch = "aarch64")]
-    use super::__clear_cache;
+    use super::clear_instruction_cache;
     use super::info;
     use crate::cpu::{self, Vcpu, UPCALLS};
     use crate::{discard, gic, mem, session, task};
@@ -225,7 +251,7 @@ mod calls {
             // SAFETY: the hostcall's range is the writable text range just rewritten above; clear its instruction
             // cache before the task factory can protect it executable. PAC hint encodings otherwise execute as NOPs.
             unsafe {
-                __clear_cache(text.cast(), text.cast::<u8>().add(size as usize));
+                clear_instruction_cache(text.cast(), text.cast::<u8>().add(size as usize));
             }
         }
         changed
