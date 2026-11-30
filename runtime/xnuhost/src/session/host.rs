@@ -251,9 +251,9 @@ pub fn selftest(config: &Config) -> i32 {
     logi!("selftest: user address space={} bits (requires at least 39)", info.user_va_bits);
 
     #[cfg(target_arch = "aarch64")]
-    let native_code = native_wx_probe();
+    let native_code: Result<(u64, usize), String> = native_wx_probe();
     #[cfg(not(target_arch = "aarch64"))]
-    let native_code = Err("runtime binary is not AArch64".to_owned());
+    let native_code: Result<(u64, usize), String> = Err("runtime binary is not AArch64".to_owned());
     match &native_code {
         Ok((actual, address)) => {
             logi!("selftest: AArch64 W^X/cache/ABI probe=PASS addr={:#x} expected=42 actual={}", address, actual);
@@ -263,7 +263,10 @@ pub fn selftest(config: &Config) -> i32 {
     ok &= native_code.is_ok();
 
     let thread_probe = std::thread::Builder::new().name("xnuhost-selftest-thread".into()).spawn(|| 0x5848u32);
-    let thread_ok = matches!(thread_probe.and_then(|t| t.join().map_err(|_| std::io::Error::other("probe thread panicked"))), Ok(0x5848));
+    let thread_ok = matches!(
+        thread_probe.and_then(|t| t.join().map_err(|_| std::io::Error::other("probe thread panicked"))),
+        Ok(0x5848)
+    );
     logi!("selftest: pthread creation and join={}", if thread_ok { "PASS" } else { "FAIL" });
     ok &= thread_ok;
 

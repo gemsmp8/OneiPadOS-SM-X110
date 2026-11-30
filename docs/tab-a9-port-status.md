@@ -72,6 +72,10 @@ Vulkan results, so GPU enumeration/rendering must be rerun with the updated APK.
 - New executable ARM64, corrected signal, app-UID versus KernelSU runtime tests, Vulkan tests, and frame benchmark are
   unbuilt/unverified until the next CI artifact is installed and run. The user-provided report is actual device evidence
   only for the previous APK's results listed above.
+- Workflow run `46408742455` (11) successfully provisioned SDK/NDK and Rust, then its host test found an `E0282`
+  annotation error for the non-AArch64 self-test branch and a `cargo fmt --check` diff. Both are fixed in the follow-up
+  source change. Review also corrected the texture upload barrier's source stage from HOST to TRANSFER before the
+  next APK build. The APK and runtime jobs from run 11 are still in progress and target the earlier source commit.
 - PACA is absent. The current arm64e guest requirement remains a hard blocker; blindly removing PAC checks or replacing
   authenticated control-flow instructions with NOPs is unsafe. Native non-PAC ARM64 probes do not solve this.
 - No Mali Vulkan physical-device/render/readback result is present yet, despite `/dev/mali0` and AHardwareBuffer working.
