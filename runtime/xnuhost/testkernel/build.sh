@@ -12,6 +12,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 [ $# -eq 1 ] || { echo "usage: build.sh OUT" >&2; exit 2; }
 out=$1
 [ -d "$out" ] && out=$out/testkernel.elf
+# Preserve caller-relative output paths before changing into this crate for Cargo.
+case "$out" in /*) ;; *) out=$PWD/$out ;; esac
 case "$(uname -s)" in
   Darwin) host=darwin-x86_64; default=$HOME/Library/Android/sdk/ndk/28.2.13676358 ;;
   *)      host=linux-x86_64;  default=$HOME/Android/Sdk/ndk/28.2.13676358 ;;
