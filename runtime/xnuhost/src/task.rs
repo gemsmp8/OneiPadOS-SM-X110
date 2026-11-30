@@ -1905,7 +1905,7 @@ mod machine {
                 state.sp,
                 state.pc,
                 keys,
-                hostcalls::info().user_va_bits as u8,
+                crate::hostcalls::info().user_va_bits as u8,
             ) {
                 Ok(Some(target)) => state.pc = target,
                 Ok(None) => state.pc = state.pc.wrapping_add(4),

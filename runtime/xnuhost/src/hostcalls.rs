@@ -59,6 +59,8 @@ pub use calls::*;
 #[cfg(all(xh_machine, not(test)))]
 mod calls {
     use super::info;
+    #[cfg(target_arch = "aarch64")]
+    use super::__clear_cache;
     use crate::cpu::{self, Vcpu, UPCALLS};
     use crate::{discard, gic, mem, session, task};
     use std::ffi::c_void;
