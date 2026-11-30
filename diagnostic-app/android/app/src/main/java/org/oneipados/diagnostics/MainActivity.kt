@@ -189,7 +189,7 @@ class MainActivity : Activity() {
             "host_rc=0; '$target/bin/xnuhost' --selftest || host_rc=\$?; echo HOST_SELFTEST_EXIT=\$host_rc; " +
             "if [ -f '$target/testimage/kernel.kc' ] && [ -f '$target/testimage/os.img' ]; then " +
             "mkdir -p '$target/testdata'; echo GUEST_INSTRUCTION_FIXTURE=BEGIN; " +
-            "'$target/bin/xnuhost' --mode bench --image '$target/testimage' --data '$target/testdata' --display none --no-input --width 64 --height 64 --cpus 1 --ram 256M --boot-args testkernel-arm64e; " +
+            "'$target/bin/xnuhost' --mode bench --image '$target/testimage' --data '$target/testdata' --display none --no-input --width 64 --height 64 --cpus 3 --ram 256M --boot-args testkernel-arm64e; " +
             "else echo GUEST_INSTRUCTION_FIXTURE=UNAVAILABLE; exit 2; fi"
         // Use the root manager's supported `su` entry points first. Direct execution of KernelSU's
         // private /data/adb path can be denied by Android's app-domain execute policy.
