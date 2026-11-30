@@ -9,6 +9,10 @@ use xnuhost_abi::{XH_ABI_VERSION, XH_FEATURE_PAC};
 use crate::config::Config;
 use crate::{cpu, hostcalls, mem, task};
 
+/// The currently source-built hosted XNU profile uses PAGE_SHIFT=12. Keep the runtime check tied to that profile;
+/// a future 16 KiB guest build must change this along with its XNU `PAGE_SHIFT`, not infer it from Android's page size.
+const GUEST_PAGE_SIZE: u32 = 4096;
+
 #[cfg(target_arch = "aarch64")]
 mod pac {
     use std::arch::asm;
@@ -151,19 +155,128 @@ pub fn host_facts() {
     }
 }
 
+/// Emit a tiny A64 function to anonymous RW memory, perform the architecture's data/instruction cache maintenance,
+/// switch the page to RX, and call it through AAPCS64. This tests native instruction execution and the W^X transition;
+/// it does not pretend to execute the hosted XNU image.
+#[cfg(target_arch = "aarch64")]
+fn native_wx_probe() -> Result<(u64, usize), String> {
+    use std::arch::asm;
+    let page = xh_core::sys::page_size().max(4096);
+    // ADD X0,X0,#1; RET. Input x0=41 must return x0=42.
+    let words = [0x9100_0400u32, 0xd65f_03c0u32];
+    // SAFETY: anonymous private mapping, populated below before it is made executable.
+    let mem = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            page,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    if mem == libc::MAP_FAILED {
+        return Err(format!("mmap(RW): {}", std::io::Error::last_os_error()));
+    }
+    // SAFETY: the mapping is writable and large enough for the two A64 instructions.
+    unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), mem.cast::<u32>(), words.len()) };
+
+    // Respect the cache-line sizes and IDC/DIC hints exposed by CTR_EL0. This is the same cache synchronization
+    // needed after loading guest text into an executable mapping.
+    let ctr: u64;
+    // SAFETY: CTR_EL0 is readable at EL0 on the supported Android ARM64 hosts.
+    unsafe { asm!("mrs {v}, ctr_el0", v = out(reg) ctr, options(nomem, nostack, preserves_flags)) };
+    let start = mem as usize;
+    let end = start + words.len() * std::mem::size_of::<u32>();
+    if ctr & (1 << 28) == 0 {
+        let line = 4usize << ((ctr >> 16) & 0xf);
+        let mut p = start & !(line - 1);
+        while p < end {
+            // SAFETY: clean the host data-cache line containing bytes just written by this thread.
+            unsafe { asm!("dc cvau, {p}", p = in(reg) p, options(nostack, preserves_flags)) };
+            p += line;
+        }
+        // SAFETY: orders data-cache clean operations before instruction-cache invalidation.
+        unsafe { asm!("dsb ish", options(nostack, preserves_flags)) };
+    }
+    if ctr & (1 << 29) == 0 {
+        let line = 4usize << (ctr & 0xf);
+        let mut p = start & !(line - 1);
+        while p < end {
+            // SAFETY: invalidate the instruction-cache line for the generated function.
+            unsafe { asm!("ic ivau, {p}", p = in(reg) p, options(nostack, preserves_flags)) };
+            p += line;
+        }
+        // SAFETY: complete cache maintenance and synchronize subsequent instruction fetch.
+        unsafe { asm!("dsb ish\nisb", options(nostack, preserves_flags)) };
+    }
+    // SAFETY: RX replaces RW (no simultaneous write+execute permission).
+    if unsafe { libc::mprotect(mem, page, libc::PROT_READ | libc::PROT_EXEC) } != 0 {
+        let e = std::io::Error::last_os_error();
+        // SAFETY: mapping is still owned by this function.
+        unsafe { libc::munmap(mem, page) };
+        return Err(format!("mprotect(RW->RX): {e}"));
+    }
+    type Probe = extern "C" fn(u64) -> u64;
+    // SAFETY: code bytes are the valid A64 function above, the mapping is RX, and its AAPCS64 signature matches.
+    let function: Probe = unsafe { std::mem::transmute(mem) };
+    let result = function(41);
+    let address = mem as usize;
+    // SAFETY: the function returned; release the temporary code page.
+    unsafe { libc::munmap(mem, page) };
+    if result != 42 {
+        return Err(format!("AAPCS64 return mismatch at {address:#x}: expected 42, got {result}"));
+    }
+    Ok((result, address))
+}
+
 /// --selftest: what must hold on a phone before anything else is worth trying. The process's exit code: 0 or 1.
 pub fn selftest(config: &Config) -> i32 {
     let info = hostcalls::info();
-    let mut ok = info.host_page_size <= 16384 && info.user_va_bits >= 39 && info.features & XH_FEATURE_PAC != 0;
+    let page_compatible = info.host_page_size != 0
+        && info.host_page_size <= GUEST_PAGE_SIZE
+        && GUEST_PAGE_SIZE % info.host_page_size == 0;
+    let pac_available = info.features & XH_FEATURE_PAC != 0;
+    let mut ok = page_compatible && info.user_va_bits >= 39 && pac_available;
+    logi!(
+        "selftest: page geometry host={} guest={} compatible={}",
+        info.host_page_size,
+        GUEST_PAGE_SIZE,
+        page_compatible
+    );
+    logi!(
+        "selftest: pointer authentication={} (software arm64e translator: unavailable)",
+        if pac_available { "native shared keys" } else { "BLOCKED: host has no PACA; arm64e guest must not start" }
+    );
+    logi!("selftest: user address space={} bits (requires at least 39)", info.user_va_bits);
+
+    #[cfg(target_arch = "aarch64")]
+    let native_code = native_wx_probe();
+    #[cfg(not(target_arch = "aarch64"))]
+    let native_code = Err("runtime binary is not AArch64".to_owned());
+    match &native_code {
+        Ok((actual, address)) => {
+            logi!("selftest: AArch64 W^X/cache/ABI probe=PASS addr={:#x} expected=42 actual={}", address, actual);
+        }
+        Err(e) => logi!("selftest: AArch64 W^X/cache/ABI probe=FAIL {}", e),
+    }
+    ok &= native_code.is_ok();
+
+    let thread_probe = std::thread::Builder::new().name("xnuhost-selftest-thread".into()).spawn(|| 0x5848u32);
+    let thread_ok = matches!(thread_probe.and_then(|t| t.join().map_err(|_| std::io::Error::other("probe thread panicked"))), Ok(0x5848));
+    logi!("selftest: pthread creation and join={}", if thread_ok { "PASS" } else { "FAIL" });
+    ok &= thread_ok;
+
     let mapped = (|| -> std::io::Result<()> {
         let file = std::fs::File::from(xh_core::fd::memfd(c"xnuhost-selftest", 0)?);
         file.set_len(16384)?;
-        // SAFETY: a new shared mapping of our memfd, kept to the exit.
+        // SAFETY: a shared RW mapping exercises the same shared backing object used by hosted guest RAM. The native
+        // W^X probe above separately confirms code pages can transition RW to RX without relying on permanent RWX.
         let x = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
                 16384,
-                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_SHARED,
                 std::os::fd::AsRawFd::as_raw_fd(&file),
                 0,
@@ -172,25 +285,43 @@ pub fn selftest(config: &Config) -> i32 {
         if x == libc::MAP_FAILED {
             return Err(std::io::Error::last_os_error());
         }
+        // SAFETY: x is the 16 KiB shared mapping just created in this closure.
+        if unsafe { libc::munmap(x, 16384) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
         Ok(())
     })();
     let error = match &mapped {
         Ok(()) => "yes".to_owned(),
         Err(e) => xh_core::sys::error_text(e),
     };
-    logi!("selftest: executable shared memfd mapping: {}", error);
+    logi!("selftest: shared guest-memory backing mmap: {}", error);
     mem::map_limit();
     ok = ok && mapped.is_ok();
-    if mem::create(64 << 20).is_ok() && task::init(config).is_ok() {
-        logi!(
-            "selftest: task factory: started; system-call trapping (seccomp): {}",
-            if task::seccomp() { "yes" } else { "NO" }
-        );
-        ok = ok && task::seccomp();
-        task::shutdown();
-    } else {
-        ok = false;
+    match mem::create(64 << 20) {
+        Ok(()) => {
+            logi!("selftest: 64 MiB shared guest-RAM backing creation=PASS");
+            match task::init(config) {
+                Ok(()) => {
+                    logi!(
+                        "selftest: task factory started; system-call trapping (seccomp): {}",
+                        if task::seccomp() { "PASS" } else { "FAIL" }
+                    );
+                    ok = ok && task::seccomp();
+                    task::shutdown();
+                }
+                Err(e) => {
+                    logi!("selftest: task factory initialization=FAIL detail={}", e);
+                    ok = false;
+                }
+            }
+        }
+        Err(e) => {
+            logi!("selftest: 64 MiB shared guest-RAM backing creation=FAIL detail={}", e);
+            ok = false;
+        }
     }
+    logi!("selftest: guest instruction execution=NOT RUN (native AArch64 host probe is separate); host-to-XNU transition=NOT RUN (no kernel/image supplied to --selftest)");
     logi!(
         "selftest: {}",
         if ok { "this host can run xnuhost" } else { "this host lacks something xnuhost needs (see above)" }

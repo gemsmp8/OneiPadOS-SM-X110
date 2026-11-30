@@ -900,9 +900,11 @@ multiple of 2 MiB away from the link base, which is the slide the kernel finds w
 - **Address space**: the S24 Ultra's kernel gives user space 39 bits. The kernel must run in the low half
   (it does: it runs where the window is mapped) and iOS's task map must end below `xh_info.user_va_limit`
   (`0x7e00000000`, 504 GiB).
-- **16 KiB pages on a 4 KiB host**: nothing to do in the host. Linux maps at 4 KiB granularity, so XNU may
-  use 4 KiB or 16 KiB pages for a task; `host_page_size` is in `xh_info` and a host with pages larger than
-  16 KiB is refused by `--selftest`.
+- **Guest and host page sizes**: the current source-built hosted-XNU profile has `PAGE_SHIFT=12` (4 KiB). The
+  self-test requires the host page size to divide the guest page size, so the SM-X110's verified 4 KiB pages are
+  compatible. A 16 KiB guest can use a 4 KiB host with four host mappings per guest page; a 16 KiB host cannot run
+  this 4 KiB guest profile because it cannot provide independent 4 KiB mappings. Change the profile's `PAGE_SHIFT`
+  and this runtime constant together before selecting a different guest page size.
 
 ### 2.3 Two contexts, host calls
 

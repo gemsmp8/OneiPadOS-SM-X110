@@ -20,6 +20,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.IOException
+import java.io.File
+import java.util.zip.ZipInputStream
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -28,6 +30,7 @@ class MainActivity : Activity() {
     private lateinit var surface: BenchmarkSurface
     private var lastReport = "No diagnostic has run yet."
     private val createReport = 4102
+    private val selectRuntime = 4104
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,6 +45,7 @@ class MainActivity : Activity() {
         actions2.addView(button("Export report") { exportReport() }, weighted())
         actions2.addView(button("Check root") { checkRoot() }, weighted())
         root.addView(actions2)
+        root.addView(button("Import runtime ZIP and run self-test (KernelSU)") { chooseRuntime() })
         root.addView(TextView(this).apply {
             text = "Vulkan tests render an offscreen triangle and sample a checker texture in a fragment shader, then verify pixel readback. The panel test draws a moving triangle and bitmap texture using Android's accelerated Surface Canvas; its FPS is a host-presentation measurement, not iPadOS or Vulkan FPS. Root check may show a prompt from your root manager."
             textSize = 13f
@@ -62,7 +66,12 @@ class MainActivity : Activity() {
         report.text = "Collecting host diagnostics…"
         thread(name = "oneios-diagnostics") {
             val value = try { NativeDiag.collect() } catch (e: Throwable) { "Native diagnostic failed: ${e.javaClass.simpleName}: ${e.message}" }
-            runOnUiThread { lastReport = value; report.text = value }
+            runOnUiThread {
+                lastReport = value
+                report.text = value
+                // Include the display-surface benchmark in the same exportable report as the Vulkan suite.
+                surface.runBenchmark { result -> appendResult(result) }
+            }
         }
     }
 
@@ -87,12 +96,102 @@ class MainActivity : Activity() {
     @Deprecated("platform document picker result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == createReport && resultCode == RESULT_OK) {
+        if (requestCode == selectRuntime && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            appendResult("Runtime ZIP selected; extracting privately and requesting KernelSU only to stage and run xnuhost --selftest.")
+            thread(name = "oneios-runtime-import") {
+                val value = try { importAndSelftest(uri) }
+                catch (e: Exception) { "Runtime self-test failed: ${e.javaClass.simpleName}: ${e.message}" }
+                runOnUiThread { appendResult(value) }
+            }
+        } else if (requestCode == createReport && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             try { contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(lastReport) } }
             catch (e: IOException) { Toast.makeText(this, "Export failed: ${e.message}", Toast.LENGTH_LONG).show(); return }
             Toast.makeText(this, "Report exported", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun chooseRuntime() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE); type = "application/zip"; putExtra(Intent.EXTRA_TITLE, "oneipados-sm-x110-hosted-runtime-arm64.zip")
+        }
+        startActivityForResult(intent, selectRuntime)
+    }
+
+    private fun importAndSelftest(uri: android.net.Uri): String {
+        val rootDir = File(filesDir, "hosted-runtime-import")
+        rootDir.deleteRecursively()
+        if (!rootDir.mkdirs()) return "Runtime self-test: FAIL could not create ${rootDir.absolutePath}"
+        var expanded = 0L
+        var entries = 0
+        contentResolver.openInputStream(uri)?.use { input ->
+            ZipInputStream(input.buffered()).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    entries++
+                    if (entries > 10000) throw IOException("ZIP has too many entries")
+                    val name = entry.name.replace('\\', '/')
+                    val parts = name.split('/')
+                    if (name.startsWith('/') || parts.any { it == ".." } || name.contains(':')) throw IOException("unsafe ZIP path: $name")
+                    val out = File(rootDir, name).canonicalFile
+                    if (!out.toPath().startsWith(rootDir.canonicalFile.toPath())) throw IOException("ZIP path escapes destination")
+                    if (entry.isDirectory) out.mkdirs() else {
+                        out.parentFile?.mkdirs()
+                        out.outputStream().buffered().use { target ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = zip.read(buffer)
+                                if (n < 0) break
+                                expanded += n
+                                if (expanded > 1024L * 1024 * 1024) throw IOException("ZIP expands beyond 1 GiB limit")
+                                target.write(buffer, 0, n)
+                            }
+                        }
+                        if (name.startsWith("bin/")) out.setExecutable(true, false)
+                    }
+                    zip.closeEntry()
+                }
+            }
+        } ?: throw IOException("could not open selected ZIP")
+        val host = File(rootDir, "bin/xnuhost")
+        if (!host.isFile) return "Runtime self-test: FAIL ZIP did not contain bin/xnuhost (entries=$entries)"
+        val unprivileged = try {
+            val process = ProcessBuilder(host.absolutePath, "--selftest").redirectErrorStream(true).start()
+            val captured = StringBuilder()
+            val reader = thread(name = "oneios-selftest-user-log") {
+                process.inputStream.bufferedReader().useLines { lines -> lines.forEach { captured.append(it).append('\n') } }
+            }
+            val exited = process.waitFor(120, TimeUnit.SECONDS)
+            if (!exited) {
+                process.destroyForcibly()
+                reader.join(2000)
+                "app-UID execution: TIMEOUT after 120 s\n$captured"
+            } else {
+                reader.join(3000)
+                "app-UID execution: exit=${process.exitValue()}\n${captured.toString().trim()}"
+            }
+        } catch (e: Exception) {
+            "app-UID execution: unavailable (${e.javaClass.simpleName}: ${e.message})"
+        }
+        val target = "/data/local/tmp/oneipados-sm-x110-runtime"
+        val command = "set -e; rm -rf '$target'; mkdir -p '$target'; cp -R '${rootDir.absolutePath}/.' '$target/'; chmod 0755 '$target/bin/xnuhost'; '$target/bin/xnuhost' --selftest"
+        val suCandidates = listOf("su", "/system/bin/su", "/system/xbin/su", "/data/adb/ksu/bin/su")
+        var lastError = "no su command was executable"
+        for (su in suCandidates) {
+            try {
+                val process = ProcessBuilder(su, "-c", command).redirectErrorStream(true).start()
+                val captured = StringBuilder()
+                val reader = thread(name = "oneios-selftest-log") {
+                    process.inputStream.bufferedReader().useLines { lines -> lines.forEach { captured.append(it).append('\n') } }
+                }
+                val exited = process.waitFor(120, TimeUnit.SECONDS)
+                if (!exited) { process.destroyForcibly(); reader.join(2000); return "KernelSU runtime self-test: TIMEOUT after 120 s\n$unprivileged\n${captured}" }
+                reader.join(3000)
+                return "KernelSU runtime self-test: ${if (process.exitValue() == 0) "PASS" else "FAIL"} exit=${process.exitValue()}\nZIP_entries=$entries expanded_bytes=$expanded\n$unprivileged\n${captured.toString().trim()}"
+            } catch (e: Exception) { lastError = "$su: ${e.javaClass.simpleName}: ${e.message}" }
+        }
+        return "KernelSU runtime self-test: FAIL could not start su command ($lastError). ZIP_entries=$entries expanded_bytes=$expanded\n$unprivileged"
     }
 
     private fun checkRoot() {
@@ -145,7 +244,8 @@ private class BenchmarkSurface(context: Context) : SurfaceView(context), Surface
             bitmap.recycle()
             val seconds = (System.nanoTime() - start) / 1_000_000_000.0
             val result = if (accelerated && count > 0) "PASS" else "NOT_VERIFIED"
-            done("Surface texture + presentation benchmark: $result frames=$count duration_s=${"%.2f".format(seconds)} fps=${"%.1f".format(count / seconds)} hardware_canvas=$accelerated checkerboard_Bitmap_draws=$count (Android host only; not Vulkan or iPadOS)")
+            val message = "Surface texture + presentation benchmark: $result frames=$count duration_s=${"%.2f".format(seconds)} fps=${"%.1f".format(count / seconds)} hardware_canvas=$accelerated checkerboard_Bitmap_draws=$count (Android host only; not Vulkan or iPadOS)"
+            post { done(message) }
         }
     }
 }
