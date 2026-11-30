@@ -247,17 +247,38 @@ pub fn selftest(config: &Config) -> i32 {
         && info.host_page_size <= GUEST_PAGE_SIZE
         && GUEST_PAGE_SIZE % info.host_page_size == 0;
     let pac_available = info.features & XH_FEATURE_PAC != 0;
-    let mut ok = page_compatible && info.user_va_bits >= 39 && pac_available;
+    let software_pac = if pac_available {
+        false
+    } else if xh_core::pac::software_keys().is_some() {
+        const TRANSLATED_SUBSET: &[u32] = &[
+            0xdac1_0000, 0xdac1_0400, 0xdac1_0800, 0xdac1_0c00,
+            0xdac1_1000, 0xdac1_1400, 0xdac1_1800, 0xdac1_1c00,
+            0xd503_233f, 0xd503_237f, 0xd503_23bf, 0xd503_23ff,
+            0xd71f_0800, 0xd71f_0c00, 0xd73f_0800, 0xd73f_0c00,
+            0xd65f_0bff, 0xd65f_0fff, 0xdac1_43e0, 0xdac1_47e0,
+        ];
+        TRANSLATED_SUBSET.iter().all(|word| xh_core::pac::translate_instruction(*word).is_some())
+            && xh_core::pac::translate_instruction(0xd503_201f).is_none()
+    } else {
+        false
+    };
+    // This verifies that the native key-sharing path or the software marker subset is available. The production
+    // Apple arm64e-kernel gate remains hardware-PAC-only until the packaged guest fixture passes on the SM-X110.
+    let mut ok = page_compatible && info.user_va_bits >= 39 && (pac_available || software_pac);
     logi!(
         "selftest: page geometry host={} guest={} compatible={}",
         info.host_page_size,
         GUEST_PAGE_SIZE,
         page_compatible
     );
-    logi!(
-        "selftest: pointer authentication={} (selective PAC/AUT, authenticated branch/return rewriting and trap emulation are implemented; guest fixture is compiled but awaits an SM-X110 run)",
-        if pac_available { "native shared keys" } else { "BLOCKED: host has no PACA; arm64e guest must not start" }
-    );
+    let pac_status = if pac_available {
+        "native shared keys"
+    } else if software_pac {
+        "software translator subset READY; PACGA unsupported; run packaged guest fixture; Apple arm64e XNU gate remains closed"
+    } else {
+        "BLOCKED: no shared hardware PAC keys or software translator keys"
+    };
+    logi!("selftest: pointer authentication={}", pac_status);
     logi!("selftest: user address space={} bits (requires at least 39)", info.user_va_bits);
 
     #[cfg(target_arch = "aarch64")]
