@@ -105,21 +105,41 @@ jobs:
         run: |
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
           XNUHOST_2D_ONLY=1 runtime/build.sh out/tab-a9-runtime
-      - name: Package guest instruction execution fixture
+      - name: Build guest instruction fixture ELF
+        shell: bash
         run: |
+          set -euxo pipefail
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
           export NDK="$ANDROID_NDK_ROOT"
+          export TESTKERNEL_TARGET_DIR="$RUNNER_TEMP/testkernel-target"
           export TESTKERNEL_BUILD_LOG="$RUNNER_TEMP/testkernel-build.log"
-          mkdir -p out/tab-a9-runtime/testimage
-          if ! sh runtime/xnuhost/testkernel/build.sh out/tab-a9-runtime/testkernel.elf; then
-            cat "$TESTKERNEL_BUILD_LOG" || true
-            exit 1
-          fi
+          sh runtime/xnuhost/testkernel/build.sh out/tab-a9-runtime/testkernel.elf
           test -s out/tab-a9-runtime/testkernel.elf
-          cargo run --quiet --locked --manifest-path runtime/Cargo.toml -p xnuloader --bin mkkernel -- \
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h out/tab-a9-runtime/testkernel.elf
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" out/tab-a9-runtime/testkernel.elf | grep ' _start      - name: Preserve guest fixture build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneipados-sm-x110-testkernel-build-log
+          path: ${{ runner.temp }}/testkernel-build.log
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oneipados-sm-x110-hosted-runtime-arm64
+          path: out/tab-a9-runtime/
+          if-no-files-found: error
+
+      - name: Package guest instruction fixture image
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p out/tab-a9-runtime/testimage
+          cargo run --verbose --locked --manifest-path runtime/Cargo.toml -p xnuloader --bin mkkernel -- \
             out/tab-a9-runtime/testkernel.elf \
             out/tab-a9-runtime/testimage/kernel.kc \
             out/tab-a9-runtime/testimage/os.img
+          test -s out/tab-a9-runtime/testimage/kernel.kc
+          test -s out/tab-a9-runtime/testimage/os.img
       - name: Preserve guest fixture build log
         if: always()
         uses: actions/upload-artifact@v4
