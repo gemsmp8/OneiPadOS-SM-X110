@@ -24,8 +24,8 @@ Updated 2026-11-29. Development branch: `port/mt6789-sm-x110`, based on upstream
 - Shell parser: `sh -n tools/probe/tab-a9-probe.sh` passed.
 - `git diff --check` passed for the current source changes.
 - Remote host tests in workflow run `46301592636`: Rust lint, port verification (23 checks), and network script passed.
-  The workspace test failed on a new host-table assertion because Tab A9's `scale=2` cannot be merged independently
-  without a guest width/height. Removed that unsupported host default; this correction and texture test are not yet built.
+  The workspace test first exposed the unsupported Tab A9 `scale=2` default, and then an outdated host-table test fixture
+  still expected that value. Both source expectations have now been corrected locally; this latest test fix has not yet run.
 - PanVK repository inspected at `e62405dbe3c9bea626a4afe534746180cea06586`. Its README lists Mali-G57 Helio G99 devices,
   but the repository checkout contains release documentation rather than source code. It is a Winlator/custom-driver
   Vulkan ICD with a kbase interface and explicitly non-conformant Vulkan behavior; that does not itself connect
@@ -34,7 +34,7 @@ Updated 2026-11-29. Development branch: `port/mt6789-sm-x110`, based on upstream
 ## Not yet verified
 
 - Rust/Cargo host tests and ARM64 runtime build: no Rust toolchain is installed in this workspace. The remote host test
-  above exercised the current tree before the latest scale correction.
+  above exercised the current tree before the latest host-table fixture correction.
 - APK/CMake and ARM64 runtime builds: no Android SDK, NDK, Gradle, CMake or `glslangValidator` is installed here.
   The initial run `46300911380` failed before compilation because setup-android selected the removed `tools` package;
   its action also auto-accepted SDK terms. The workflow now gates Android jobs behind an explicit manual-dispatch
@@ -58,4 +58,5 @@ Updated 2026-11-29. Development branch: `port/mt6789-sm-x110`, based on upstream
 - Local source commit: `fe15eb1b3714e3a119e7fc41af22996fbf0e065e`.
 - Published branch prior to these local changes: `e07d3f504b998079ac3d9b4df3756538192a2825`; the current uncommitted changes are not yet published.
 - Workflow run `46300911380`: Android jobs failed in SDK setup before compilation; no APK/runtime artifacts produced.
-- Workflow run `46301592636`: host test suite failed only at the new Tab A9 scale assertion; lint, host-row verification and network script passed.
+- Workflow run `46301592636`: host config test failed at the Tab A9 scale assertion; other checks passed.
+- Workflow run `46380501340`: workspace tests reached the host-table fixture and failed because it still expected `scale=2`; lint, 23 host checks and network script passed.

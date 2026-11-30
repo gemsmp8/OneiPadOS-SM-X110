@@ -137,7 +137,7 @@ fn host_device() {
     let p = phone(&tmp, "codename", "", "pa1q", "", "", "");
     assert_eq!(detect(&p, &empty), ("galaxy-s25", "matched by ro.product.device=pa1q".to_owned()));
     let tab = host_find("galaxy-tab-a9").unwrap();
-    assert_eq!(tab.config, ["gpu=2d", "panel-fallback=1340x800@60", "scale=2"]);
+    assert_eq!(tab.config, ["gpu=2d", "panel-fallback=1340x800@60"]);
     // The S25+ by its codename alone (a ROM that renames the model), and by its model when the codename is renamed: never
     // the S25 Ultra's SoC entry it had before its row (1440x3120 either way, but its own buttons and fallback).
     let p = phone(&tmp, "codename-s25plus", "", "pa2q", "", "", "");
