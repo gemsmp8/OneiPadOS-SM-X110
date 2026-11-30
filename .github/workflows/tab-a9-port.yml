@@ -40,7 +40,7 @@ jobs:
         run: runtime/host-tests.sh
 
   diagnostics-apk:
-    if: github.event_name == 'workflow_dispatch' && inputs.accept_android_sdk_licenses
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.accept_android_sdk_licenses)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -70,7 +70,7 @@ jobs:
           if-no-files-found: error
 
   hosted-runtime-arm64:
-    if: github.event_name == 'workflow_dispatch' && inputs.accept_android_sdk_licenses
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.accept_android_sdk_licenses)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
