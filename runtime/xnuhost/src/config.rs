@@ -1586,6 +1586,7 @@ impl Config {
                 }
             };
         }
+        take_device!("ram", ram_bytes);
         take_device!("ram-ondemand", ram_ondemand);
         take_device!("ram-prefault", ram_prefault);
         take_device!("ram-lock", ram_lock);
@@ -1965,6 +1966,16 @@ impl Config {
                 self.ram_auto_available = available;
             }
         }
+        // On the SM-X110, reject any guest size that cannot fit beside the measured host reserve. On-demand backing
+        // reduces startup use; it does not justify asking Android's OOM killer to resolve overcommit.
+        if self.host.is_some_and(|h| h.0.name == "galaxy-tab-a9") && self.ram_bytes > self.ram_fit {
+            return Err(ConfigError::new(format!(
+                "SM-X110 memory fit: guest RAM {} MiB exceeds the current safe budget {} MiB                  (MemAvailable {} MiB); free host memory or choose a smaller guest size",
+                self.ram_bytes >> 20,
+                self.ram_fit >> 20,
+                self.ram_fit_available >> 20
+            )));
+        }
         if self.ram_bytes & 0x1fffff != 0 || self.ram_bytes < STEP_256M || self.ram_bytes > RAM_MAX {
             return Err(ConfigError::new(format!(
                 "--ram must be a multiple of 2 MiB, at least 256 MiB, at most {} GiB",
@@ -2213,6 +2224,7 @@ fn device_key(key: &str) -> bool {
             | "pen"
             | "encoder"
             // Low-memory profiles use the existing bounded RAM, task-trim and on-demand fault paths.
+            | "ram"
             | "ram-ondemand"
             | "ram-prefault"
             | "ram-lock"

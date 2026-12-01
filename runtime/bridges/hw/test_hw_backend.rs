@@ -72,6 +72,7 @@ fn host_device() {
                     | "astc"
                     | "pen"
                     | "encoder"
+                    | "ram"
                     | "ram-ondemand"
                     | "ram-prefault"
                     | "ram-lock"

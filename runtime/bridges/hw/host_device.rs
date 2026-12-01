@@ -283,8 +283,9 @@ static TABLE: [HostDevice; 9] = [
     // Physical SM-X110 report: 3765 MiB usable RAM and about 1113 MiB MemAvailable, with the generic
     // 1536 MiB headroom / 400-task estimate producing a 0 MiB fit. Start with demand paging, a 512 MiB host reserve,
     // a modest 32 MiB non-KGSL GPU allowance and a 96-task budget (24 awake). The existing pressure valve and
-    // task-trim reclaim pages as the host changes; ram=auto remains bounded by live MemAvailable. Explicit user/image
-    // values still override this profile. Keep the unverified Mali guest path on 2D.
+    // task-trim reclaim pages as the host changes. A default 256 MiB guest only starts when the current fit permits it;
+    // user/image memory values still override the profile and pass through the same fit check. Keep the unverified Mali
+    // guest path on 2D.
     HostDevice {
         name: "galaxy-tab-a9",
         label: "Galaxy Tab A9 Wi-Fi (SM-X110, MT8781)",
@@ -295,6 +296,7 @@ static TABLE: [HostDevice; 9] = [
         config: &[
             "gpu=2d",
             "panel-fallback=1340x800@60",
+            "ram=256M",
             "ram-ondemand=1",
             "ram-prefault=0",
             "ram-lock=0",
