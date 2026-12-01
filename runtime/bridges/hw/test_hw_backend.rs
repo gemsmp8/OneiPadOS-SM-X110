@@ -44,8 +44,8 @@ fn host_device() {
     std::fs::create_dir_all(&empty).unwrap();
 
     // The table: the home device first; names unique; every entry matches by a model; its xnuhost settings are only the
-    // keys the config merges as device defaults (gpu, panel-fallback, hz, width, height, scale, return-graceful-ms, astc,
-    // hw-backend*), its environment ones only
+    // keys the config merges as device defaults (gpu, panel-fallback, display, RAM profile keys, hz, width, height, scale,
+    // return-graceful-ms, astc, hw-backend*), its environment ones only
     // variables a bridge (or the audio helper, which inherits them) reads. The S24 Ultra's entry holds no environment
     // default: its bridges behave as today.
     let t = host_table();
@@ -72,6 +72,16 @@ fn host_device() {
                     | "astc"
                     | "pen"
                     | "encoder"
+                    | "ram-ondemand"
+                    | "ram-prefault"
+                    | "ram-lock"
+                    | "ram-session-reserve"
+                    | "ram-unlock-below"
+                    | "ram-gpu-reserve"
+                    | "ram-tasks"
+                    | "ram-task-cost"
+                    | "ram-tasks-awake"
+                    | "ram-task-idle-cost"
             );
             assert!(device_key || key.starts_with("hw-backend"), "{c}");
         }
