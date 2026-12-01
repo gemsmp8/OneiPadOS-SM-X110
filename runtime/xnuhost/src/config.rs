@@ -1576,6 +1576,27 @@ impl Config {
         }
         // The host phone's defaults (onebridges::hw), under both: the command line > the image set > the table > built in.
         let device = self.host_device_layer(&image)?;
+        // Host-table RAM defaults are deliberately below both user config and the image's xnuhost.conf.
+        // Keep this small allowlist explicit: memory policy is device-specific, and user values always win.
+        macro_rules! take_device {
+            ($key:literal, $field:ident) => {
+                if !self.given($key) && !image.given($key) && device.given($key) {
+                    self.$field = device.$field.clone();
+                    self.given.insert($key);
+                }
+            };
+        }
+        take_device!("ram-ondemand", ram_ondemand);
+        take_device!("ram-prefault", ram_prefault);
+        take_device!("ram-lock", ram_lock);
+        take_device!("ram-session-reserve", ram_session_reserve);
+        take_device!("ram-unlock-below", ram_unlock_below);
+        take_device!("ram-gpu-reserve", ram_gpu_reserve);
+        take_device!("ram-tasks", ram_tasks);
+        take_device!("ram-task-cost", ram_task_cost);
+        take_device!("ram-tasks-awake", ram_tasks_awake);
+        take_device!("ram-task-idle-cost", ram_task_idle_cost);
+
         // session-mode=takeover (docs/booter.md 2.9d): only in the OneOS session, only where the host table allows it (the
         // switch asked --host-info before it stopped One UI; this is the same rule, for a command line that did not), and
         // with input: it turns the native touchscreen's grab on unless touch-exclusive= was given.
@@ -2191,6 +2212,17 @@ fn device_key(key: &str) -> bool {
             | "astc"
             | "pen"
             | "encoder"
+            // Low-memory profiles use the existing bounded RAM, task-trim and on-demand fault paths.
+            | "ram-ondemand"
+            | "ram-prefault"
+            | "ram-lock"
+            | "ram-session-reserve"
+            | "ram-unlock-below"
+            | "ram-gpu-reserve"
+            | "ram-tasks"
+            | "ram-task-cost"
+            | "ram-tasks-awake"
+            | "ram-task-idle-cost"
     ) || key.starts_with("hw-backend")
 }
 
