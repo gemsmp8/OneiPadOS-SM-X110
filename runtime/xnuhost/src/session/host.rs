@@ -271,6 +271,7 @@ pub fn selftest(config: &Config) -> i32 {
             0xd65f_0fff,
             0xdac1_43e0,
             0xdac1_47e0,
+            0x9ac0_3000, // PACGA x0, x0, x0 (scanner checks its fixed opcode bits)
         ];
         TRANSLATED_SUBSET.iter().all(|word| xh_core::pac::translate_instruction(*word).is_some())
             && xh_core::pac::translate_instruction(0xd503_201f).is_none()
@@ -289,7 +290,7 @@ pub fn selftest(config: &Config) -> i32 {
     let pac_status = if pac_available {
         "native shared keys"
     } else if software_pac {
-        "software translator subset READY; PACGA unsupported; run packaged guest fixture; Apple arm64e XNU gate remains closed"
+        "software translator subset READY; PACGA translated; run packaged guest fixture; Apple arm64e XNU gate remains closed"
     } else {
         "BLOCKED: no shared hardware PAC keys or software translator keys"
     };

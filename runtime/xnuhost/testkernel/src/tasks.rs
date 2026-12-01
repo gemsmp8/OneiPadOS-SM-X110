@@ -604,11 +604,13 @@ pub(crate) fn test_tasks() {
             (27, 0xd2e0_0022), // mov x2, #1, lsl #48 (corrupt one PAC bit)
             (28, 0xca02_0000), // eor x0, x0, x2
             (29, 0xdac1_1020), // autia x0, x1 must be rejected by software authentication
+            (30, 0x9ac1_3002), // pacga x2, x0, x1
+            (31, 0xd420_0020), // brk #1 after PACGA emulation
         ],
     );
     // As the kernel does with a page of signed text before it maps it: on a host with no seccomp the svc becomes the
     // undefined instruction thread_run reports as a system call.
-    host!(text_fixup(c, code.cast(), 30 * 4));
+    host!(text_fixup(c, code.cast(), 32 * 4));
     let (code_va, data_va) = (0x1_0000_0000u64, 0x2_0000_0000u64);
     check(
         host!(task_map(c, task, code_va, 0x4000, XH_PROT_READ | XH_PROT_EXEC, code_pa)) == 0,
@@ -748,9 +750,11 @@ pub(crate) fn test_tasks() {
     let (pacia_marker, autia_marker) = unsafe { (code.add(15).read(), code.add(16).read()) };
     // SAFETY: same writable code mapping as above.
     let (branch_marker, paciasp_marker, retaa_marker) = unsafe { (code.add(19).read(), code.add(22).read(), code.add(23).read()) };
-    let pac_markers = [pacia_marker, autia_marker, branch_marker, paciasp_marker, retaa_marker]
+    // SAFETY: same writable code mapping; PACGA is translated before the guest task enters this page.
+    let pacga_marker = unsafe { code.add(30).read() };
+    let pac_markers = [pacia_marker, autia_marker, branch_marker, paciasp_marker, retaa_marker, pacga_marker]
         .iter().all(|word| (0x8000..=0xffff).contains(word));
-    check(pac_markers, "text_fixup replaced PAC/AUT/BLRAA/PACIASP/RETAA with reserved UDF markers");
+    check(pac_markers, "text_fixup replaced PAC/AUT/BLRAA/PACIASP/RETAA/PACGA with reserved UDF markers");
     check(
         run(st, &mut trap) && trap.kind == XH_TRAP_BRK && st.pc == code_va + 20 * 4 && st.x[0] == 42,
         "guest PACIA/AUTIA and BLRAA/PACIASP/RETAA traps were emulated and native execution resumed to BRK",
@@ -759,6 +763,24 @@ pub(crate) fn test_tasks() {
     check(
         run(st, &mut trap) && trap.kind == XH_TRAP_FAULT && trap.signo == 11 && trap.far == st.x[0],
         "guest AUTIA rejected a deliberately corrupted signed pointer as a guest fault",
+    );
+    st.pc = code_va + 30 * 4;
+    st.x[0] = 0x1234_5678_9abc_def0;
+    st.x[1] = 0x0fed_cba9_8765_4321;
+    let first_pacga = run(st, &mut trap)
+        && trap.kind == XH_TRAP_BRK
+        && st.pc == code_va + 32 * 4
+        && st.x[2] != 0
+        && st.x[2] as u32 == 0;
+    let pacga_result = st.x[2];
+    st.pc = code_va + 30 * 4;
+    check(
+        first_pacga
+            && run(st, &mut trap)
+            && trap.kind == XH_TRAP_BRK
+            && st.pc == code_va + 32 * 4
+            && st.x[2] == pacga_result,
+        "guest PACGA was translated through the actual task trap path (upper 32-bit code, stable result)",
     );
     check(TIMER_FIRES.load(Relaxed) == fires + 1, "and the timer interrupt is then taken by the kernel");
     check(host!(thread_destroy(c, thread)) == 0, "thread_destroy");

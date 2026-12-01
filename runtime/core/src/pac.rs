@@ -57,7 +57,10 @@ pub fn translate_instruction(word: u32) -> Option<u32> {
         0xdac1_0000 | 0xdac1_0400 | 0xdac1_0800 | 0xdac1_0c00 | 0xdac1_1000 | 0xdac1_1400 | 0xdac1_1800 | 0xdac1_1c00
     );
     let auth_branch = matches!(masked, 0xd71f_0800 | 0xd71f_0c00 | 0xd73f_0800 | 0xd73f_0c00);
-    (decode_hint(word).is_some() || generic_pac || auth_branch).then(|| rewrite_marker(word)).flatten()
+    // PACGA is a data-processing instruction, not a PAC hint. It can execute as an ordinary
+    // instruction on some non-PAC CPUs, so it must be recognized by its own encoding mask.
+    let pacga = word & 0xffe0_fc00 == 0x9ac0_3000;
+    (decode_hint(word).is_some() || generic_pac || auth_branch || pacga).then(|| rewrite_marker(word)).flatten()
 }
 
 /// Generate one process-wide software key set from the kernel CSPRNG. Failure is
@@ -66,7 +69,7 @@ pub fn translate_instruction(word: u32) -> Option<u32> {
 pub fn software_keys() -> Option<Keys> {
     static KEYS: OnceLock<Option<Keys>> = OnceLock::new();
     *KEYS.get_or_init(|| {
-        let mut bytes = [0u8; 64];
+        let mut bytes = [0u8; 80];
         let mut at = 0usize;
         while at < bytes.len() {
             // SAFETY: the buffer is writable for the remaining length.
@@ -82,7 +85,7 @@ pub fn software_keys() -> Option<Keys> {
             }
             at += n as usize;
         }
-        let mut words = [0u64; 8];
+        let mut words = [0u64; 10];
         for (i, chunk) in bytes.chunks_exact(8).enumerate() {
             words[i] = u64::from_ne_bytes(chunk.try_into().ok()?);
         }
@@ -91,6 +94,7 @@ pub fn software_keys() -> Option<Keys> {
             ib: [words[2], words[3]],
             da: [words[4], words[5]],
             db: [words[6], words[7]],
+            ga: [words[8], words[9]],
         })
     })
 }
@@ -145,6 +149,18 @@ pub fn emulate(word: u32, x: &mut [u64; 31], sp: u64, pc: u64, keys: Keys, va_bi
         }
         return Ok(Some(target));
     }
+    // PACGA uses the architectural generic key and returns a 32-bit code in bits 63:32.
+    // Xn==31 reads XZR, while Rm==31 selects SP for this instruction.
+    if word & 0xffe0_fc00 == 0x9ac0_3000 {
+        let rn = ((word >> 5) & 31) as usize;
+        let rm = ((word >> 16) & 31) as usize;
+        let address = if rn == 31 { 0 } else { x[rn] };
+        let modifier = if rm == 31 { sp } else { x[rm] };
+        if rd != 31 {
+            x[rd] = pacga(address, modifier, keys);
+        }
+        return Ok(None);
+    }
     let opcode = word & 0xffff_fc00;
     let rn = ((word >> 5) & 31) as usize;
     let key = match opcode {
@@ -180,6 +196,8 @@ pub struct Keys {
     pub ib: [u64; 2],
     pub da: [u64; 2],
     pub db: [u64; 2],
+    /// APGAKey analogue used only by PACGA translation.
+    pub ga: [u64; 2],
 }
 impl Keys {
     fn get(self, k: Key) -> [u64; 2] {
@@ -248,6 +266,13 @@ pub fn strip(s: u64, b: u8) -> Result<u64, Error> {
         return Err(Error::UnsupportedVaBits);
     }
     Ok(canon(s & ((1u64 << b) - 1), b))
+}
+
+/// Computes PACGA's software-defined generic authentication code. The translated guest
+/// uses one process-wide secret generic key; this is intentionally distinct from IA/IB/DA/DB.
+pub fn pacga(address: u64, modifier: u64, keys: Keys) -> u64 {
+    let code = siphash24(keys.ga, &[address, modifier, 0x5041_4347_4100_0001]) as u32;
+    u64::from(code) << 32
 }
 
 /// Register effects for PACIASP/AUTIASP, BRAA/BLRAA and RETAA forms.
@@ -365,6 +390,7 @@ mod tests {
         ib: [0x1111222233334444, 0x5555666677778888],
         da: [0xaaaabbbbccccdddd, 0xeeeeffff00001111],
         db: [0x1020304050607080, 0x90a0b0c0d0e0f001],
+        ga: [0x13579bdf2468ace0, 0xfedcba9876543210],
     };
     #[test]
     fn authentication_rejects_bad_pointer_key_and_modifier() {
@@ -416,6 +442,43 @@ mod tests {
         assert_eq!(decode_hint(0xdac143e7), Some(Hint::Xpaci { rd: 7 }));
         assert_eq!(decode_hint(0xdac147e7), Some(Hint::Xpacd { rd: 7 }));
         assert_eq!(decode_hint(0xd503201f), None)
+    }
+
+    #[test]
+    fn pacga_is_selectively_translated_and_uses_its_generic_key() {
+        // PACGA x2, x0, x1. The source fields are variable; fixed bits are 0x9ac03000.
+        let word = 0x9ac1_3002;
+        assert_eq!(word & 0xffe0_fc00, 0x9ac0_3000);
+        let marker = translate_instruction(word).expect("PACGA must be rewritten before guest entry");
+        assert!(is_marker(marker));
+        assert_eq!(original_for_marker(marker), Some(word));
+        assert_eq!(translate_instruction(0xd503_201f), None);
+
+        let mut x = [0u64; 31];
+        x[0] = 0x1234_5678_9abc_def0;
+        x[1] = 0x0fed_cba9_8765_4321;
+        assert_eq!(emulate(word, &mut x, 0x7000, 0x5000, K, 48), Ok(None));
+        let code = x[2];
+        assert_ne!(code, 0);
+        assert_eq!(code as u32, 0);
+        assert_eq!(code, pacga(x[0], x[1], K));
+
+        x[1] ^= 1;
+        assert_eq!(emulate(word, &mut x, 0x7000, 0x5004, K, 48), Ok(None));
+        assert_ne!(x[2], code);
+        assert_eq!(x[2] as u32, 0);
+
+        // Rm=31 means SP. Xn=31 reads XZR, and Rd=31 discards the result.
+        let sp_form = 0x9adf_3002; // PACGA x2, x0, SP
+        assert_eq!(emulate(sp_form, &mut x, 0x7000, 0x5008, K, 48), Ok(None));
+        assert_eq!(x[2], pacga(x[0], 0x7000, K));
+        let xzr_source = 0x9ac1_33e2; // PACGA x2, XZR, x1
+        assert_eq!(emulate(xzr_source, &mut x, 0x7000, 0x500c, K, 48), Ok(None));
+        assert_eq!(x[2], pacga(0, x[1], K));
+        let xzr_destination = 0x9ac1_33ff; // PACGA XZR, XZR, x1
+        let discarded = x[2];
+        assert_eq!(emulate(xzr_destination, &mut x, 0x7000, 0x5010, K, 48), Ok(None));
+        assert_eq!(x[2], discarded);
     }
 
     #[test]
