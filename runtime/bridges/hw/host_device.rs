@@ -280,9 +280,11 @@ static TABLE: [HostDevice; 9] = [
         env: NONE,
         takeover: false,
     },
-    // The Tab A9 uses a different GPU and a 4 GiB memory budget. Until its diagnostic report is reviewed, force a
-    // conservative 2D configuration: today's KGSL path is Qualcomm-only and the AMDGPU path requires an actual
-    // amdgpu render node plus the matching guest plug-in. This row enables host identification, not iOS boot support.
+    // Physical SM-X110 report: 3765 MiB usable RAM and about 1113 MiB MemAvailable, with the generic
+    // 1536 MiB headroom / 400-task estimate producing a 0 MiB fit. Start with demand paging, a 512 MiB host reserve,
+    // a modest 32 MiB non-KGSL GPU allowance and a 96-task budget (24 awake). The existing pressure valve and
+    // task-trim reclaim pages as the host changes; ram=auto remains bounded by live MemAvailable. Explicit user/image
+    // values still override this profile. Keep the unverified Mali guest path on 2D.
     HostDevice {
         name: "galaxy-tab-a9",
         label: "Galaxy Tab A9 Wi-Fi (SM-X110, MT8781)",
@@ -290,7 +292,20 @@ static TABLE: [HostDevice; 9] = [
         devices: &["gta9wifi"],
         socs: &["MT8781V/NA", "MT8781"],
         platforms: NONE,
-        config: &["gpu=2d", "panel-fallback=1340x800@60"],
+        config: &[
+            "gpu=2d",
+            "panel-fallback=1340x800@60",
+            "ram-ondemand=1",
+            "ram-prefault=0",
+            "ram-lock=0",
+            "ram-session-reserve=512M",
+            "ram-unlock-below=256M",
+            "ram-gpu-reserve=32M",
+            "ram-tasks=96",
+            "ram-task-cost=4M",
+            "ram-tasks-awake=24",
+            "ram-task-idle-cost=1M",
+        ],
         env: NONE,
         takeover: false,
     },
